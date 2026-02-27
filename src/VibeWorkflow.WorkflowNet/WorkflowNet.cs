@@ -1,0 +1,148 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using VibeWorkflow.PetriNet;
+
+namespace VibeWorkflow.WorkflowNet;
+
+/// <summary>
+/// Workflow net specialization of a Petri net
+/// </summary>
+public class WorkflowNet : VibeWorkflow.PetriNet.PetriNet
+{
+    /// <summary>
+    /// Source place (unique start place)
+    /// </summary>
+    public SourcePlace? SourcePlace => Places.OfType<SourcePlace>().FirstOrDefault();
+
+    /// <summary>
+    /// Sink place (unique end place)
+    /// </summary>
+    public SinkPlace? SinkPlace => Places.OfType<SinkPlace>().FirstOrDefault();
+
+    /// <summary>
+    /// Determine if this Petri net satisfies WF-net structural properties
+    /// </summary>
+    public bool IsWorkflowNet()
+    {
+        return ValidateWorkflowNet().IsValid;
+    }
+
+    /// <summary>
+    /// Validate WF-net structural properties
+    /// </summary>
+    public WorkflowNetValidationResult ValidateWorkflowNet()
+    {
+        var issues = new List<string>();
+
+        var sourcePlaces = Places.OfType<SourcePlace>().ToList();
+        var sinkPlaces = Places.OfType<SinkPlace>().ToList();
+
+        if (sourcePlaces.Count != 1)
+        {
+            issues.Add($"WF-net must have exactly one SourcePlace, found {sourcePlaces.Count}");
+        }
+
+        if (sinkPlaces.Count != 1)
+        {
+            issues.Add($"WF-net must have exactly one SinkPlace, found {sinkPlaces.Count}");
+        }
+
+        var source = sourcePlaces.Count == 1 ? sourcePlaces[0] : null;
+        var sink = sinkPlaces.Count == 1 ? sinkPlaces[0] : null;
+
+        if (source != null && source.IncomingArcs.Any())
+        {
+            issues.Add($"SourcePlace '{source.Id}' must have no incoming arcs");
+        }
+
+        if (sink != null && sink.OutgoingArcs.Any())
+        {
+            issues.Add($"SinkPlace '{sink.Id}' must have no outgoing arcs");
+        }
+
+        if (source != null && sink != null)
+        {
+            var nodes = GetAllNodes();
+            var reachableFromSource = GetReachableFrom(source);
+            var canReachSink = GetNodesThatCanReach(sink);
+
+            foreach (var node in nodes)
+            {
+                var onPath = reachableFromSource.Contains(node) && canReachSink.Contains(node);
+                if (!onPath)
+                {
+                    issues.Add($"Node '{node.Id}' is not on a path from source to sink");
+                }
+            }
+        }
+
+        return new WorkflowNetValidationResult
+        {
+            IsValid = issues.Count == 0,
+            Issues = issues
+        };
+    }
+
+    private IReadOnlyCollection<Node> GetAllNodes()
+    {
+        return Places.Cast<Node>().Concat(Transitions).ToList();
+    }
+
+    private HashSet<Node> GetReachableFrom(Node start)
+    {
+        var visited = new HashSet<Node>();
+        var queue = new Queue<Node>();
+
+        visited.Add(start);
+        queue.Enqueue(start);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var arc in current.OutgoingArcs)
+            {
+                var next = arc.Target;
+                if (visited.Add(next))
+                {
+                    queue.Enqueue(next);
+                }
+            }
+        }
+
+        return visited;
+    }
+
+    private HashSet<Node> GetNodesThatCanReach(Node target)
+    {
+        var visited = new HashSet<Node>();
+        var queue = new Queue<Node>();
+
+        visited.Add(target);
+        queue.Enqueue(target);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var arc in current.IncomingArcs)
+            {
+                var prev = arc.Source;
+                if (visited.Add(prev))
+                {
+                    queue.Enqueue(prev);
+                }
+            }
+        }
+
+        return visited;
+    }
+}
+
+/// <summary>
+/// Result of WF-net validation
+/// </summary>
+public class WorkflowNetValidationResult
+{
+    public bool IsValid { get; init; }
+    public IReadOnlyList<string> Issues { get; init; } = Array.Empty<string>();
+}

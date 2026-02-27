@@ -1,0 +1,11 @@
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.deps.json
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.dll
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.pdb
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.GeneratedMSBuildEditorConfig.editorconfig
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.AssemblyInfoInputs.cache
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.AssemblyInfo.cs
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.csproj.CoreCompileInputs.cache
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.dll
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\refint\VibeWorkflow.PetriNet.dll
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.pdb
+D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\ref\VibeWorkflow.PetriNet.dll

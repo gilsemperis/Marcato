@@ -1,0 +1,469 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using VibeWorkflow.PetriNet;
+
+namespace VibeWorkflow.WorkflowNet;
+
+/// <summary>
+/// Activity-focused fluent builder for constructing WorkflowNets
+/// Hides Petri net complexity, focuses on business processes
+/// </summary>
+public class ActivityWorkflowBuilder
+{
+    private readonly WorkflowNet _net;
+    private Place? _currentOutput;
+    private int _placeCounter;
+    private int _transitionCounter;
+
+    public ActivityWorkflowBuilder(string name)
+    {
+        _net = new WorkflowNet { Name = name };
+    }
+
+    /// <summary>
+    /// Start the workflow with a source place
+    /// </summary>
+    public ActivityWorkflowBuilder Start()
+    {
+        _currentOutput = _net.AddPlace<SourcePlace>("start", initialTokens: 1);
+        return this;
+    }
+
+    /// <summary>
+    /// Add a sequential activity
+    /// </summary>
+    public ActivityWorkflowBuilder Activity(Activity activity)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var transId = activity.Id;
+        if (_net.Transitions.Any(t => t.Id == transId))
+        {
+            transId = $"{activity.Id}_{_transitionCounter++}";
+        }
+
+        var transition = _net.AddTransition<AutomaticTransition>(transId);
+        _net.AddArc<NormalArc>(_currentOutput, transition);
+
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        _net.AddArc<NormalArc>(transition, nextPlace);
+
+        _currentOutput = nextPlace;
+        return this;
+    }
+
+    /// <summary>
+    /// Add a manual/user activity
+    /// </summary>
+    public ActivityWorkflowBuilder ManualActivity(Activity activity, string requiredRole = "user")
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var transId = $"{activity.Id}_manual";
+        var transition = _net.AddTransition<ManualTransition>(transId);
+        transition.RequiredRole = requiredRole;
+        _net.AddArc<NormalArc>(_currentOutput, transition);
+
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        _net.AddArc<NormalArc>(transition, nextPlace);
+
+        _currentOutput = nextPlace;
+        return this;
+    }
+
+    /// <summary>
+    /// Add a message/event-driven activity
+    /// </summary>
+    public ActivityWorkflowBuilder MessageActivity(Activity activity, string messageType, string correlationKey)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var transId = $"{activity.Id}_message";
+        var transition = _net.AddTransition<MessageTransition>(transId);
+        transition.MessageType = messageType;
+        transition.CorrelationKey = correlationKey;
+        _net.AddArc<NormalArc>(_currentOutput, transition);
+
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        _net.AddArc<NormalArc>(transition, nextPlace);
+
+        _currentOutput = nextPlace;
+        return this;
+    }
+
+    /// <summary>
+    /// Add a timed/delayed activity
+    /// </summary>
+    public ActivityWorkflowBuilder TimedActivity(Activity activity, TimeSpan delay)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var transId = $"{activity.Id}_timed";
+        var transition = _net.AddTransition<TimedTransition>(transId);
+        transition.Delay = delay;
+        _net.AddArc<NormalArc>(_currentOutput, transition);
+
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        _net.AddArc<NormalArc>(transition, nextPlace);
+
+        _currentOutput = nextPlace;
+        return this;
+    }
+
+    /// <summary>
+    /// Conditional branch - if/then/else
+    /// </summary>
+    public ActivityWorkflowBuilder Decision(string decisionId, Action<DecisionBuilder> configure)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var decisionBuilder = new DecisionBuilder(this, _currentOutput, decisionId);
+        configure(decisionBuilder);
+        _currentOutput = decisionBuilder.Join();
+
+        return this;
+    }
+
+    /// <summary>
+    /// Parallel fork - multiple branches executing simultaneously
+    /// </summary>
+    public ActivityWorkflowBuilder Fork(Action<ForkBuilder> configure)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var forkBuilder = new ForkBuilder(this, _currentOutput);
+        configure(forkBuilder);
+        _currentOutput = forkBuilder.Join();
+
+        return this;
+    }
+
+    /// <summary>
+    /// End the workflow with a sink place
+    /// </summary>
+    public ActivityWorkflowBuilder End()
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var endTransition = _net.AddTransition<AutomaticTransition>(GenerateTransitionId());
+        _net.AddArc<NormalArc>(_currentOutput, endTransition);
+
+        var sinkId = GetUniquePlaceId("end");
+        var sink = _net.AddPlace<SinkPlace>(sinkId);
+        _net.AddArc<NormalArc>(endTransition, sink);
+        _currentOutput = sink;
+
+        return this;
+    }
+
+    /// <summary>
+    /// Build and return the completed WorkflowNet
+    /// </summary>
+    public WorkflowNet Build()
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Workflow not properly initialized");
+
+        return _net;
+    }
+
+    /// <summary>
+    /// Build and validate the WorkflowNet
+    /// </summary>
+    public WorkflowNet BuildAndValidate()
+    {
+        var result = _net.ValidateWorkflowNet();
+        if (!result.IsValid)
+        {
+            throw new InvalidOperationException(
+                $"WorkflowNet validation failed: {string.Join(", ", result.Issues)}");
+        }
+        return _net;
+    }
+
+    /// <summary>
+    /// Internal: Get current output place
+    /// </summary>
+    internal Place GetCurrentOutput() => _currentOutput ?? throw new InvalidOperationException("No current output");
+
+    /// <summary>
+    /// Internal: Set current output place
+    /// </summary>
+    internal void SetCurrentOutput(Place place) => _currentOutput = place;
+
+    /// <summary>
+    /// Internal: Add arc to Petri net
+    /// </summary>
+    internal void AddArc<TArc>(Node source, Node target) where TArc : Arc, new()
+    {
+        _net.AddArc<TArc>(source, target);
+    }
+
+    /// <summary>
+    /// Internal: Add arc with guard
+    /// </summary>
+    internal void AddArcWithGuard(Place source, Transition target, Func<IDictionary<string, object>, bool> guard)
+    {
+        var arc = _net.AddArc<NormalArc>(source, target);
+        arc.Guard = guard;
+    }
+
+    /// <summary>
+    /// Internal: Add arc with guard (any node-to-node, must be Place->Transition or Transition->Place)
+    /// </summary>
+    internal void AddArcWithGuard(Node source, Node target, Func<IDictionary<string, object>, bool> guard)
+    {
+        var arc = _net.AddArc<NormalArc>(source, target);
+        arc.Guard = guard;
+    }
+
+    /// <summary>
+    /// Internal: Add place
+    /// </summary>
+    internal Place AddPlace(string id)
+    {
+        return _net.AddPlace<NormalPlace>(id);
+    }
+
+    /// <summary>
+    /// Internal: Add transition
+    /// </summary>
+    internal Transition AddTransition(string id)
+    {
+        return _net.AddTransition<AutomaticTransition>(id);
+    }
+
+    private string GeneratePlaceId() => $"p{_placeCounter++}";
+    private string GenerateTransitionId() => $"t{_transitionCounter++}";
+
+    private string GetUniquePlaceId(string baseId)
+    {
+        if (!_net.Places.Any(p => p.Id == baseId))
+        {
+            return baseId;
+        }
+
+        var counter = 1;
+        var candidate = $"{baseId}_{counter}";
+        while (_net.Places.Any(p => p.Id == candidate))
+        {
+            counter++;
+            candidate = $"{baseId}_{counter}";
+        }
+
+        return candidate;
+    }
+}
+
+/// <summary>
+/// Builder for decision (if/then/else) branches
+/// </summary>
+public class DecisionBuilder
+{
+    private readonly ActivityWorkflowBuilder _parent;
+    private readonly Place _input;
+    private readonly string _decisionId;
+    private readonly Transition _decisionTransition;
+    private readonly List<(Func<IDictionary<string, object>, bool> Condition, BranchBuilder Branch, Place Start)> _branches = new();
+    private BranchBuilder? _elseBranch;
+    private Place? _elseStart;
+
+    public DecisionBuilder(ActivityWorkflowBuilder parent, Place input, string decisionId)
+    {
+        _parent = parent;
+        _input = input;
+        _decisionId = decisionId;
+        _decisionTransition = _parent.AddTransition(_decisionId + "_decision");
+        _parent.AddArc<NormalArc>(_input, _decisionTransition);
+    }
+
+    /// <summary>
+    /// Add a then/when branch with condition
+    /// </summary>
+    public DecisionBuilder Then(Func<IDictionary<string, object>, bool> condition, Action<BranchBuilder> configure)
+    {
+        var branchStart = _parent.AddPlace(_decisionId + "_branch_" + _branches.Count);
+        _parent.AddArcWithGuard(_decisionTransition, branchStart, condition);
+
+        var branch = new BranchBuilder(_parent, branchStart);
+        configure(branch);
+        _branches.Add((condition, branch, branchStart));
+        return this;
+    }
+
+    /// <summary>
+    /// Add an else branch (fallback)
+    /// </summary>
+    public DecisionBuilder Else(Action<BranchBuilder> configure)
+    {
+        _elseStart = _parent.AddPlace(_decisionId + "_else");
+        _elseBranch = new BranchBuilder(_parent, _elseStart);
+        configure(_elseBranch);
+        return this;
+    }
+
+    /// <summary>
+    /// Create join point and return output
+    /// </summary>
+    internal Place Join()
+    {
+        var joinTransition = _parent.AddTransition(_decisionId + "_join_t");
+        var joinPlace = _parent.AddPlace(_decisionId + "_join_p");
+        _parent.AddArc<NormalArc>(joinTransition, joinPlace);
+
+        foreach (var (_, branch, _) in _branches)
+        {
+            var branchOutput = branch.GetOutput();
+            _parent.AddArc<NormalArc>(branchOutput, joinTransition);
+        }
+
+        if (_elseBranch != null && _elseStart != null)
+        {
+            var elseGuard = new Func<IDictionary<string, object>, bool>(ctx =>
+                !_branches.Any(b => b.Condition(ctx)));
+            _parent.AddArcWithGuard(_decisionTransition, _elseStart, elseGuard);
+
+            var elseOutput = _elseBranch.GetOutput();
+            _parent.AddArc<NormalArc>(elseOutput, joinTransition);
+        }
+
+        return joinPlace;
+    }
+}
+
+/// <summary>
+/// Builder for fork (parallel execution) branches
+/// </summary>
+public class ForkBuilder
+{
+    private readonly ActivityWorkflowBuilder _parent;
+    private readonly Place _input;
+    private readonly Transition _forkTransition;
+    private readonly List<BranchBuilder> _branches = new();
+
+    public ForkBuilder(ActivityWorkflowBuilder parent, Place input)
+    {
+        _parent = parent;
+        _input = input;
+        _forkTransition = _parent.AddTransition("fork");
+        _parent.AddArc<NormalArc>(_input, _forkTransition);
+    }
+
+    /// <summary>
+    /// Add a parallel branch
+    /// </summary>
+    public ForkBuilder Branch(Action<BranchBuilder> configure)
+    {
+        var branchStart = _parent.AddPlace("fork_branch_" + _branches.Count);
+        _parent.AddArc<NormalArc>(_forkTransition, branchStart);
+
+        var branch = new BranchBuilder(_parent, branchStart);
+        configure(branch);
+        _branches.Add(branch);
+        return this;
+    }
+
+    /// <summary>
+    /// Create join point and return output
+    /// </summary>
+    internal Place Join()
+    {
+        var joinTransition = _parent.AddTransition("fork_join_t");
+        var joinPlace = _parent.AddPlace("fork_join_p");
+        _parent.AddArc<NormalArc>(joinTransition, joinPlace);
+
+        foreach (var branch in _branches)
+        {
+            var branchOutput = branch.GetOutput();
+            _parent.AddArc<NormalArc>(branchOutput, joinTransition);
+        }
+
+        return joinPlace;
+    }
+}
+
+/// <summary>
+/// Builder for a single branch (used in decisions and forks)
+/// </summary>
+public class BranchBuilder
+{
+    private readonly ActivityWorkflowBuilder _parent;
+    private Place _output;
+
+    public BranchBuilder(ActivityWorkflowBuilder parent, Place startPlace)
+    {
+        _parent = parent;
+        _output = startPlace;
+    }
+
+    /// <summary>
+    /// Add activity to this branch
+    /// </summary>
+    public BranchBuilder Activity(Activity activity)
+    {
+        return WithBranchContext(() => _parent.Activity(activity));
+    }
+
+    /// <summary>
+    /// Add a manual/user activity to this branch
+    /// </summary>
+    public BranchBuilder ManualActivity(Activity activity, string requiredRole = "user")
+    {
+        return WithBranchContext(() => _parent.ManualActivity(activity, requiredRole));
+    }
+
+    /// <summary>
+    /// Add a message/event-driven activity to this branch
+    /// </summary>
+    public BranchBuilder MessageActivity(Activity activity, string messageType, string correlationKey)
+    {
+        return WithBranchContext(() => _parent.MessageActivity(activity, messageType, correlationKey));
+    }
+
+    /// <summary>
+    /// Add a timed/delayed activity to this branch
+    /// </summary>
+    public BranchBuilder TimedActivity(Activity activity, TimeSpan delay)
+    {
+        return WithBranchContext(() => _parent.TimedActivity(activity, delay));
+    }
+
+    /// <summary>
+    /// Add a conditional decision within this branch
+    /// </summary>
+    public BranchBuilder Decision(string decisionId, Action<DecisionBuilder> configure)
+    {
+        return WithBranchContext(() => _parent.Decision(decisionId, configure));
+    }
+
+    /// <summary>
+    /// Add a parallel fork within this branch
+    /// </summary>
+    public BranchBuilder Fork(Action<ForkBuilder> configure)
+    {
+        return WithBranchContext(() => _parent.Fork(configure));
+    }
+
+    private BranchBuilder WithBranchContext(Action action)
+    {
+        var oldOutput = _parent.GetCurrentOutput();
+        _parent.SetCurrentOutput(_output);
+        action();
+        _output = _parent.GetCurrentOutput();
+        _parent.SetCurrentOutput(oldOutput);
+        return this;
+    }
+
+    /// <summary>
+    /// Get the output place of this branch
+    /// </summary>
+    internal Place GetOutput() => _output;
+}

@@ -1,0 +1,50 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  VibeWorkflow.PetriNet -> D:\VibeWorkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.dll
+  VibeWorkflow.WorkflowNet -> D:\VibeWorkflow\src\VibeWorkflow.WorkflowNet\bin\Debug\net10.0\VibeWorkflow.WorkflowNet.dll
+  VibeWorkflow.PetriNet.Tests -> D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\VibeWorkflow.PetriNet.Tests.dll
+Test run for D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\VibeWorkflow.PetriNet.Tests.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.1 (x64)
+
+Starting test execution, please wait...
+  VibeWorkflow.WorkflowNet.Tests -> D:\VibeWorkflow\tests\VibeWorkflow.WorkflowNet.Tests\bin\Debug\net10.0\VibeWorkflow.WorkflowNet.Tests.dll
+A total of 1 test files matched the specified pattern.
+Test run for D:\VibeWorkflow\tests\VibeWorkflow.WorkflowNet.Tests\bin\Debug\net10.0\VibeWorkflow.WorkflowNet.Tests.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.1 (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    52, Skipped:     0, Total:    52, Duration: 107 ms - VibeWorkflow.PetriNet.Tests.dll (net10.0)
+[xUnit.net 00:00:00.39]     VibeWorkflow.WorkflowNet.Tests.ActivityWorkflowBuilderTests.ActivityBuilder_Should_CreateWorkflowWithRepeatWhile [FAIL]
+  Failed VibeWorkflow.WorkflowNet.Tests.ActivityWorkflowBuilderTests.ActivityBuilder_Should_CreateWorkflowWithRepeatWhile [75 ms]
+  Error Message:
+   Expected workflow.IsWorkflowNet() to be True, but found False.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.AddPreFormattedFailure(String formattedFailureMessage)
+   at FluentAssertions.Execution.AssertionChain.FailWith(Func`1 getFailureReason)
+   at FluentAssertions.Execution.AssertionChain.FailWith(Func`1 getFailureReason)
+   at FluentAssertions.Execution.AssertionChain.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.BooleanAssertions`1.BeTrue(String because, Object[] becauseArgs)
+   at VibeWorkflow.WorkflowNet.Tests.ActivityWorkflowBuilderTests.ActivityBuilder_Should_CreateWorkflowWithRepeatWhile() in D:\VibeWorkflow\tests\VibeWorkflow.WorkflowNet.Tests\ActivityWorkflowBuilderTests.cs:line 182
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+[xUnit.net 00:00:00.39]     VibeWorkflow.WorkflowNet.Tests.ActivityWorkflowBuilderTests.ActivityBuilder_Should_CreateWorkflowWithRepeatUntil [FAIL]
+  Failed VibeWorkflow.WorkflowNet.Tests.ActivityWorkflowBuilderTests.ActivityBuilder_Should_CreateWorkflowWithRepeatUntil [2 ms]
+  Error Message:
+   Expected workflow.IsWorkflowNet() to be True, but found False.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.AddPreFormattedFailure(String formattedFailureMessage)
+   at FluentAssertions.Execution.AssertionChain.FailWith(Func`1 getFailureReason)
+   at FluentAssertions.Execution.AssertionChain.FailWith(Func`1 getFailureReason)
+   at FluentAssertions.Execution.AssertionChain.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.BooleanAssertions`1.BeTrue(String because, Object[] becauseArgs)
+   at VibeWorkflow.WorkflowNet.Tests.ActivityWorkflowBuilderTests.ActivityBuilder_Should_CreateWorkflowWithRepeatUntil() in D:\VibeWorkflow\tests\VibeWorkflow.WorkflowNet.Tests\ActivityWorkflowBuilderTests.cs:line 203
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+
+Failed!  - Failed:     2, Passed:    35, Skipped:     0, Total:    37, Duration: 124 ms - VibeWorkflow.WorkflowNet.Tests.dll (net10.0)
