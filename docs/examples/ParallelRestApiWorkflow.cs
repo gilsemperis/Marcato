@@ -4,149 +4,273 @@ using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
-using VibeWorkflow.Core;
-using VibeWorkflow.Core.Builders;
-using VibeWorkflow.Core.Handlers;
+using VibeWorkflow.PetriNet;
+using VibeWorkflow.WorkflowNet;
 
 namespace VibeWorkflow.Examples;
 
 /// <summary>
-/// Example: Parallel REST API calls with conditional processing and retries
+/// Example: Parallel REST API calls with conditional processing
 /// 
 /// Workflow:
-/// 1. Two parallel API calls:
-///    - GET user info (returns { first, last, zip })
+/// 1. Fetch user ID from initial data
+/// 2. Two parallel API calls:
+///    - GET user info (returns { firstName, lastName, zipCode })
 ///    - GET valid zip codes (returns string[])
-/// 2. If user's zip is in valid list:
-///    - POST to endpoint with user data (retry up to 3 times)
-/// 3. Success if all steps succeed, otherwise fail with error
+/// 3. Join: Validate if user's zip is in valid list
+/// 4. Decision:
+///    - If valid: Submit user data to processing endpoint
+///    - If invalid: Log error and end
 /// </summary>
+
+// ===== Activity Definitions =====
+
+public class FetchUserInfoActivity : Activity
+{
+    private readonly HttpClient _httpClient;
+    private readonly string _apiBaseUrl;
+
+    public FetchUserInfoActivity(HttpClient httpClient, string apiBaseUrl)
+    {
+        _httpClient = httpClient;
+        _apiBaseUrl = apiBaseUrl;
+    }
+
+    public override async Task<TokenData> Execute()
+    {
+        var token = GetIncomingToken();
+        var userId = token.Data.TryGetValue("userId", out var id) ? id.ToString() : "unknown";
+
+        Log($"Fetching user info for userId: {userId}");
+
+        try
+        {
+            var response = await _httpClient.GetStringAsync($"{_apiBaseUrl}/users/{userId}");
+            var userInfo = JsonSerializer.Deserialize<Dictionary<string, object>>(response);
+
+            var result = new TokenData();
+            result.SetValue("userId", userId);
+            result.SetValue("firstName", userInfo?["firstName"]?.ToString() ?? "");
+            result.SetValue("lastName", userInfo?["lastName"]?.ToString() ?? "");
+            result.SetValue("zipCode", userInfo?["zipCode"]?.ToString() ?? "");
+            
+            Log($"User info fetched: {result.GetValue<string>("firstName")} {result.GetValue<string>("lastName")}");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Log($"ERROR: Failed to fetch user info: {ex.Message}");
+            throw;
+        }
+    }
+}
+
+public class FetchValidZipCodesActivity : Activity
+{
+    private readonly HttpClient _httpClient;
+    private readonly string _apiBaseUrl;
+
+    public FetchValidZipCodesActivity(HttpClient httpClient, string apiBaseUrl)
+    {
+        _httpClient = httpClient;
+        _apiBaseUrl = apiBaseUrl;
+    }
+
+    public override async Task<TokenData> Execute()
+    {
+        Log("Fetching valid zip codes");
+
+        try
+        {
+            var response = await _httpClient.GetStringAsync($"{_apiBaseUrl}/valid-zipcodes");
+            var zipCodes = JsonSerializer.Deserialize<string[]>(response) ?? Array.Empty<string>();
+
+            var result = new TokenData();
+            result.SetValue("validZipCodes", zipCodes);
+            
+            Log($"Valid zip codes fetched: {zipCodes.Length} codes");
+            return result;
+        }
+        catch (Exception ex)
+        {
+            Log($"ERROR: Failed to fetch zip codes: {ex.Message}");
+            throw;
+        }
+    }
+}
+
+public class ValidateZipCodeActivity : Activity
+{
+    public override async Task<TokenData> Execute()
+    {
+        var token = GetIncomingToken();
+        
+        var zipCode = token.Data.TryGetValue("zipCode", out var zip) ? zip?.ToString() : null;
+        var validZipCodes = token.Data.TryGetValue("validZipCodes", out var codes) 
+            ? codes as string[] ?? Array.Empty<string>()
+            : Array.Empty<string>();
+
+        var isValid = !string.IsNullOrEmpty(zipCode) && validZipCodes.Contains(zipCode);
+
+        Log($"Validating zip code '{zipCode}': {(isValid ? "VALID" : "INVALID")}");
+
+        var result = new TokenData();
+        // Copy all existing data
+        foreach (var key in token.Data.Keys)
+            result.SetValue(key, token.Data[key]);
+        
+        result.SetValue("zipIsValid", isValid);
+        
+        return await Task.FromResult(result);
+    }
+}
+
+public class SubmitUserDataActivity : Activity
+{
+    private readonly HttpClient _httpClient;
+    private readonly string _apiBaseUrl;
+    private readonly int _maxRetries;
+
+    public SubmitUserDataActivity(HttpClient httpClient, string apiBaseUrl, int maxRetries = 3)
+    {
+        _httpClient = httpClient;
+        _apiBaseUrl = apiBaseUrl;
+        _maxRetries = maxRetries;
+    }
+
+    public override async Task<TokenData> Execute()
+    {
+        var token = GetIncomingToken();
+        
+        var userData = new Dictionary<string, object>
+        {
+            ["userId"] = token.Data.TryGetValue("userId", out var id) ? id : "",
+            ["firstName"] = token.Data.TryGetValue("firstName", out var fn) ? fn : "",
+            ["lastName"] = token.Data.TryGetValue("lastName", out var ln) ? ln : "",
+            ["zipCode"] = token.Data.TryGetValue("zipCode", out var zc) ? zc : ""
+        };
+
+        Log($"Submitting user data for {userData["firstName"]} {userData["lastName"]}");
+
+        Exception? lastException = null;
+        for (int attempt = 1; attempt <= _maxRetries; attempt++)
+        {
+            try
+            {
+                var json = JsonSerializer.Serialize(userData);
+                var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+                var response = await _httpClient.PostAsync($"{_apiBaseUrl}/submit", content);
+                response.EnsureSuccessStatusCode();
+
+                Log($"User data submitted successfully on attempt {attempt}");
+                
+                var result = new TokenData();
+                foreach (var key in token.Data.Keys)
+                    result.SetValue(key, token.Data[key]);
+                result.SetValue("submitted", true);
+                result.SetValue("attempts", attempt);
+                
+                return result;
+            }
+            catch (Exception ex)
+            {
+                lastException = ex;
+                Log($"Attempt {attempt}/{_maxRetries} failed: {ex.Message}");
+                
+                if (attempt < _maxRetries)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Pow(2, attempt))); // Exponential backoff
+                }
+            }
+        }
+
+        Log($"ERROR: All {_maxRetries} attempts failed");
+        throw new InvalidOperationException($"Failed to submit user data after {_maxRetries} attempts", lastException);
+    }
+}
+
+public class LogErrorActivity : Activity
+{
+    public override async Task<TokenData> Execute()
+    {
+        var token = GetIncomingToken();
+        var zipCode = token.Data.TryGetValue("zipCode", out var zip) ? zip?.ToString() : "unknown";
+        
+        Log($"User zip code '{zipCode}' is not in valid list - workflow terminated");
+        
+        var result = new TokenData();
+        foreach (var key in token.Data.Keys)
+            result.SetValue(key, token.Data[key]);
+        result.SetValue("error", "Invalid zip code");
+        
+        return await Task.FromResult(result);
+    }
+}
+
+// ===== Workflow Definition =====
+
 public class ParallelRestApiWorkflow
 {
     private readonly HttpClient _httpClient;
-    private readonly IWorkflowEngine _engine;
+    private readonly string _apiBaseUrl;
 
-    public ParallelRestApiWorkflow(HttpClient httpClient, IWorkflowEngine engine)
+    public ParallelRestApiWorkflow(HttpClient httpClient, string apiBaseUrl = "https://api.example.com")
     {
         _httpClient = httpClient;
-        _engine = engine;
+        _apiBaseUrl = apiBaseUrl;
     }
 
     /// <summary>
-    /// Build the workflow definition using fluent builder API
+    /// Build the workflow using ActivityWorkflowBuilder
     /// </summary>
     public WorkflowNet BuildWorkflow()
     {
-        var builder = new WorkflowBuilder("parallel-api-workflow", "Parallel REST API Workflow");
-
-        // Define workflow structure
-        builder
-            // Start place
-            .AddSourcePlace("start")
+        return new ActivityWorkflowBuilder("parallel-api-workflow")
+            .Start()
             
-            // Parallel split: fire both API calls simultaneously
-            .AddTransition<AutomaticTransition, FetchUserInfoHandler>("fetch-user-info", 
-                new FetchUserInfoHandler(_httpClient))
-            .AddTransition<AutomaticTransition, FetchValidZipCodesHandler>("fetch-zip-codes",
-                new FetchValidZipCodesHandler(_httpClient))
-            
-            // Places to collect results
-            .AddPlace<NormalPlace>("user-info-fetched")
-            .AddPlace<NormalPlace>("zip-codes-fetched")
-            
-            // Synchronization transition: wait for both results
-            .AddTransition<AutomaticTransition, ValidateZipCodeHandler>("validate-zip",
-                new ValidateZipCodeHandler())
-            
-            // Conditional places
-            .AddPlace<NormalPlace>("zip-valid")
-            .AddPlace<NormalPlace>("zip-invalid")
-            
-            // Submit if valid (with retries)
-            .AddTransition<AutomaticTransition, SubmitUserDataHandler>("submit-data",
-                new SubmitUserDataHandler(_httpClient, maxRetries: 3))
-            
-            // End places
-            .AddSinkPlace("success")
-            .AddSinkPlace("failed")
-            
-            // Define arcs (workflow flow)
-            .AddArc<NormalArc>("start", "fetch-user-info", 1, null)
-            .AddArc<NormalArc>("start", "fetch-zip-codes", 1, null)
-            
-            .AddArc<NormalArc>("fetch-user-info", "user-info-fetched", 1, null)
-            .AddArc<NormalArc>("fetch-zip-codes", "zip-codes-fetched", 1, null)
-            
-            .AddArc<NormalArc>("user-info-fetched", "validate-zip", 1, null)
-            .AddArc<NormalArc>("zip-codes-fetched", "validate-zip", 1, null)
-            
-            .AddArc<NormalArc>("validate-zip", "zip-valid", 1, "context.Variables['zipIsValid'] == true")
-            .AddArc<NormalArc>("validate-zip", "zip-invalid", 1, "context.Variables['zipIsValid'] == false")
-            
-            .AddArc<NormalArc>("zip-valid", "submit-data", 1, null)
-            
-            .AddArc<NormalArc>("submit-data", "success", 1, null)
-            .AddArc<NormalArc>("zip-invalid", "failed", 1, null)
-            
-            .WithSource("start")
-            .WithSink("success");
-
-        return builder.Build();
-    }
-
-    /// <summary>
-    /// Alternative: High-level fluent API (more readable for this pattern)
-    /// </summary>
-    public WorkflowNet BuildWorkflowHighLevel()
-    {
-        var builder = new WorkflowBuilder("parallel-api-workflow", "Parallel REST API Workflow");
-
-        builder
-            .Start("start")
-            
-            // Parallel execution
-            .Parallel(parallel => parallel
-                .Branch("fetch-user", branch => branch
-                    .AddStep<AutomaticTransition, FetchUserInfoHandler>("fetch-user-info",
-                        new FetchUserInfoHandler(_httpClient)))
-                .Branch("fetch-zips", branch => branch
-                    .AddStep<AutomaticTransition, FetchValidZipCodesHandler>("fetch-zip-codes",
-                        new FetchValidZipCodesHandler(_httpClient)))
+            // Parallel fork: fetch user info and valid zip codes simultaneously
+            .Fork(fork => fork
+                .Branch(userBranch => userBranch
+                    .Activity(new FetchUserInfoActivity(_httpClient, _apiBaseUrl)))
+                .Branch(zipBranch => zipBranch
+                    .Activity(new FetchValidZipCodesActivity(_httpClient, _apiBaseUrl)))
             )
             
-            // After parallel join, validate
-            .AddStep<AutomaticTransition, ValidateZipCodeHandler>("validate-zip",
-                new ValidateZipCodeHandler())
+            // Join results and validate
+            .Activity(new ValidateZipCodeActivity())
             
-            // Conditional routing
-            .Decision(decision => decision
-                .When("context.Variables['zipIsValid'] == true", branch => branch
-                    .AddStep<AutomaticTransition, SubmitUserDataHandler>("submit-data",
-                        new SubmitUserDataHandler(_httpClient, maxRetries: 3))
-                    .GoTo("success"))
-                .Otherwise(branch => branch
-                    .GoTo("failed"))
+            // Decision: valid zip or invalid zip
+            .Decision("check-zip-valid", decision => decision
+                .Then(ctx => ctx.TryGetValue("zipIsValid", out object? valid) && valid is bool b && b,
+                    validBranch => validBranch
+                        .Activity(new SubmitUserDataActivity(_httpClient, _apiBaseUrl, maxRetries: 3)))
+                .Else(invalidBranch => invalidBranch
+                    .Activity(new LogErrorActivity()))
             )
             
-            .End("success");
-
-        return builder.Build();
+            .End()
+            .Build();
     }
 
     /// <summary>
     /// Execute the workflow
     /// </summary>
-    public async Task<WorkflowResult> ExecuteAsync(string userId)
+    public async Task<WorkflowInstance> ExecuteAsync(string userId)
     {
         var workflow = BuildWorkflow();
+        var engine = new WorkflowEngine();
         
-        // Create initial context
-        var context = new WorkflowContext();
-        context.SetVariable("userId", userId);
+        // Create initial data with user ID
+        var initialData = new Dictionary<string, object>
+        {
+            ["userId"] = userId
+        };
         
-        // Create and start workflow instance
-        var instance = _engine.CreateInstance(workflow, context);
-        await _engine.StartAsync(instance.Id);
+        // Create and execute workflow instance
+        var instance = engine.CreateInstance(workflow, null, initialData);
+        await engine.ExecuteToCompletion(instance);
+        
+        return instance;
         
         // Wait for completion (in real scenarios, this would be async/event-driven)
         WorkflowInstance current = instance;

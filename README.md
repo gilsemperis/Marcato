@@ -1,64 +1,167 @@
-# VibeWorkflow - Colored Petri Net Implementation
+# VibeWorkflow
 
-A .NET 10 implementation of colored Petri nets based on van der Aalst's workflow-nets approach.
+A .NET 10 workflow engine built on Petri net theory, providing a clean activity-based API for defining and executing complex workflows with support for sequential, parallel, and conditional execution patterns.
+
+## Features
+
+- **Activity-Based Workflows**: Define workflows using custom activities (not Petri net primitives)
+- **Parallel Execution**: Fork/join pattern for concurrent operations
+- **Conditional Routing**: Decision points with guard-based branching
+- **Token Data Flow**: Workflow state flows through activities as typed token data
+- **Execution Logging**: Built-in activity execution tracing
+- **WF-net Semantics**: Based on van der Aalst's workflow-nets theory
+- **Type Safe**: Strongly typed C# API with compile-time safety
+
+## Quick Start
+
+### 1. Define Activities
+
+```csharp
+using VibeWorkflow.WorkflowNet;
+using VibeWorkflow.PetriNet;
+
+public class ValidateOrderActivity : Activity
+{
+    public override async Task<TokenData> Execute()
+    {
+        var token = GetIncomingToken();
+        var orderId = token.Data["orderId"];
+        
+        Log($"Validating order: {orderId}");
+        
+        // Validation logic here
+        var isValid = await ValidateAsync(orderId);
+        
+        var result = new TokenData();
+        result.SetValue("orderId", orderId);
+        result.SetValue("isValid", isValid);
+        return result;
+    }
+}
+
+public class ProcessPaymentActivity : Activity
+{
+    public override async Task<TokenData> Execute()
+    {
+        var token = GetIncomingToken();
+        var orderId = token.Data["orderId"];
+        
+        Log($"Processing payment for order: {orderId}");
+        
+        // Payment processing logic
+        await ProcessPaymentAsync(orderId);
+        
+        var result = new TokenData();
+        result.SetValue("orderId", orderId);
+        result.SetValue("paymentProcessed", true);
+        return result;
+    }
+}
+```
+
+### 2. Build Workflow
+
+```csharp
+var workflow = new ActivityWorkflowBuilder("order-workflow")
+    .Start()
+    .Activity(new ValidateOrderActivity())
+    .Decision("validation-result", decision => decision
+        .Then(ctx => ctx.TryGetValue("isValid", out var valid) && (bool)valid,
+            validBranch => validBranch
+                .Activity(new ProcessPaymentActivity())
+                .Activity(new ShipOrderActivity()))
+        .Else(invalidBranch => invalidBranch
+            .Activity(new NotifyCustomerActivity()))
+    )
+    .End()
+    .Build();
+```
+
+### 3. Execute Workflow
+
+```csharp
+var engine = new WorkflowEngine();
+
+var initialData = new Dictionary<string, object>
+{
+    ["orderId"] = "ORD-12345",
+    ["customerId"] = "CUST-001"
+};
+
+var instance = engine.CreateInstance(workflow, null, initialData);
+await engine.ExecuteToCompletion(instance);
+
+// Check results
+Console.WriteLine($"Status: {instance.Status}");
+Console.WriteLine($"Execution Log:\n{string.Join("\n", instance.ExecutionLog)}");
+```
+
+## Workflow Patterns
+
+### Sequential
+
+```csharp
+.Start()
+.Activity(new StepOne())
+.Activity(new StepTwo())
+.Activity(new StepThree())
+.End()
+```
+
+### Parallel (Fork/Join)
+
+```csharp
+.Start()
+.Fork(fork => fork
+    .Branch(b => b.Activity(new TaskA()))
+    .Branch(b => b.Activity(new TaskB()))
+    .Branch(b => b.Activity(new TaskC()))
+)
+.Activity(new MergeResults())  // Waits for all branches
+.End()
+```
+
+### Conditional (Decision)
+
+```csharp
+.Start()
+.Activity(new EvaluateData())
+.Decision("check-condition", decision => decision
+    .Then(ctx => SomeCondition(ctx),
+        thenBranch => thenBranch.Activity(new HandleTrue()))
+    .Else(elseBranch => elseBranch.Activity(new HandleFalse()))
+)
+.End()
+```
 
 ## Project Structure
 
 ```
 VibeWorkflow/
 ├── src/
-│   └── VibeWorkflow.PetriNet/      # Core Petri net library
+│   ├── VibeWorkflow.PetriNet/      # Core Petri net engine (implementation detail)
+│   └── VibeWorkflow.WorkflowNet/   # Workflow abstractions (public API)
+│       ├── Activity.cs              # Activity base class
+│       ├── ActivityWorkflowBuilder.cs  # Workflow definition API
+│       └── WorkflowEngine.cs        # Execution engine
 ├── tests/
-│   └── VibeWorkflow.PetriNet.Tests/ # Unit tests (xUnit + FluentAssertions)
+│   ├── VibeWorkflow.PetriNet.Tests/     # 52 tests (Petri net internals)
+│   └── VibeWorkflow.WorkflowNet.Tests/  # 24 tests (Workflow API)
+│       ├── ActivityWorkflowBuilderTests.cs  # Builder patterns
+│       └── WorkflowEngineTests.cs          # Execution scenarios
 └── docs/
-    ├── ClassDesign.md               # Comprehensive UML class design
-    └── examples/                    # Example workflows
+    ├── GettingStarted.md           # Tutorial and examples
+    ├── API-Reference.md            # Complete API documentation
+    ├── SEMANTICS.md                # WF-net theory cross-reference
+    └── examples/
+        └── ParallelRestApiWorkflow.cs  # REST API workflow example
 ```
 
-## VibeWorkflow.PetriNet Library
-
-### Features Implemented ✅
-
-- **Core Petri Net Elements**
-  - `Node` - Abstract base for places and transitions
-  - `Place` subtypes: `NormalPlace`, `SourcePlace`, `SinkPlace`, `ImplicitPlace`
-  - `Transition` subtypes: `AutomaticTransition`, `ManualTransition`, `TimedTransition`, `MessageTransition`, `SubWorkflowTransition`
-  - `Arc` subtypes: `NormalArc`, `InhibitorArc`, `ResetArc`, `ReadArc`
-
-- **Colored Tokens**
-  - `Token` - Carries unique ID and data payload
-  - `TokenData` - Type-safe key-value storage with optional type name
-  - Token movement tracking (CurrentPlace, CreatedAt, UpdatedAt)
-
-- **Arc Guards**
-  - Lambda-based guards: `Func<IDictionary<string, object>, bool>`
-  - String-based conditions (for YAML workflows - not yet implemented)
-  - Conditional routing for XOR-splits
-
-- **Petri Net Operations**
-  - Add/remove places, transitions, and arcs
-  - Token manipulation (add, remove, clear)
-  - Transition firing with enablement checks
-  - Marking (token distribution) get/set
-  - Basic structural validation
-
-### Test Coverage
-
-**44 passing tests** covering:
-- TokenData operations (get/set, type conversion, cloning)
-- Place token management (add, remove, capacity limits)
-- Place subtypes (Source/Sink detection, type filtering)
-- Petri net construction (add nodes, arcs)
-- Arc validation (must connect Place↔Transition)
-- Transition enablement and firing
-- Marking operations
-- Structural validation
-
-## Getting Started
+## Build & Test
 
 ### Prerequisites
 
-- .NET 10 SDK installed
+- .NET 10 SDK
 - C# 10 or higher
 
 ### Build
@@ -73,31 +176,40 @@ dotnet build
 dotnet test
 ```
 
-All 44 tests should pass.
+**76 tests** covering:
+- Petri net internals (52 tests)
+- Activity workflow builder patterns (15 tests)
+- Workflow engine execution (9 tests)
 
-### Basic Usage
+## Documentation
 
-```csharp
-using VibeWorkflow.PetriNet;
+- **[Getting Started](docs/GettingStarted.md)** - Tutorial with examples
+- **[API Reference](docs/API-Reference.md)** - Complete API documentation
+- **[Semantics](SEMANTICS.md)** - WF-net theory and implementation mapping
+- **[Example: Parallel REST API Workflow](docs/examples/ParallelRestApiWorkflow.cs)** - Real-world scenario
 
-// Create a Petri net
-var net = new PetriNet { Name = "Simple Workflow" };
+## Theoretical Foundation
 
-// Add places
-var p1 = net.AddPlace<NormalPlace>("start", initialTokens: 1);
-var p2 = net.AddPlace<NormalPlace>("end");
+VibeWorkflow implements **Workflow-nets (WF-nets)** as defined by W.M.P. van der Aalst in:
+- "Modelling and analysing workflow using a Petri-net based approach" (1994)
+- "The Application of Petri Nets to Workflow Management" (1998)
 
-// Add transition
-var t1 = net.AddTransition<AutomaticTransition>("process");
+Key concepts:
+- **Transition Enabling**: All input places must have tokens
+- **Transition Firing**: Consume input tokens, execute activity, produce output tokens
+- **Token Data**: Colored tokens carry workflow state (TokenData)
+- **WF-net Structure**: Single source place, single sink place, strong connectivity
+- **Soundness**: Workflows can always complete without deadlock
 
-// Connect with arcs
-net.AddArc<NormalArc>(p1, t1);  // Place → Transition
-net.AddArc<NormalArc>(t1, p2);  // Transition → Place
+See [SEMANTICS.md](SEMANTICS.md) for detailed cross-reference between implementation and theory.
 
-// Check if transition is enabled
-if (t1.IsEnabled())
-{
-    // Fire transition (moves token from p1 to p2)
+## License
+
+[Your license here]
+
+## Contributing
+
+[Your contribution guidelines here]
     net.FireTransition(t1);
 }
 
