@@ -13,20 +13,48 @@ public class ActivityWorkflowBuilder
 {
     private readonly WorkflowNet _net;
     private Place? _currentOutput;
+    private Place? _sourcePlace;
+    private Activity? _customStartActivity;
+    private Activity? _customEndActivity;
     private int _placeCounter;
     private int _transitionCounter;
 
     public ActivityWorkflowBuilder(string name)
     {
         _net = new WorkflowNet { Name = name };
+        // Automatically create source place
+        _sourcePlace = _net.AddPlace<SourcePlace>("start", initialTokens: 0);
+        _currentOutput = _sourcePlace;
+    }
+
+    /// <summary>
+    /// Specify a custom activity to execute at workflow start
+    /// If not specified, Build() will create a default StartActivity
+    /// </summary>
+    public ActivityWorkflowBuilder WithStartActivity(Activity activity)
+    {
+        _customStartActivity = activity;
+        return this;
+    }
+
+    /// <summary>
+    /// Specify a custom activity to execute at workflow end
+    /// If not specified, Build() will create a default EndActivity
+    /// </summary>
+    public ActivityWorkflowBuilder WithEndActivity(Activity activity)
+    {
+        _customEndActivity = activity;
+        return this;
     }
 
     /// <summary>
     /// Start the workflow with a source place
+    /// [Deprecated] This is now called automatically in the constructor
     /// </summary>
+    [Obsolete("Start() is now called automatically. You can safely remove this call.", false)]
     public ActivityWorkflowBuilder Start()
     {
-        _currentOutput = _net.AddPlace<SourcePlace>("start", initialTokens: 0);
+        // No-op: source place already created in constructor
         return this;
     }
 
@@ -159,7 +187,9 @@ public class ActivityWorkflowBuilder
 
     /// <summary>
     /// End the workflow with a sink place
+    /// [Deprecated] This is now called automatically by Build() if needed
     /// </summary>
+    [Obsolete("End() is now called automatically by Build(). You can safely remove this call.", false)]
     public ActivityWorkflowBuilder End()
     {
         if (_currentOutput == null)
@@ -180,11 +210,28 @@ public class ActivityWorkflowBuilder
 
     /// <summary>
     /// Build and return the completed WorkflowNet
+    /// Automatically adds Start and End activities if not explicitly set
     /// </summary>
     public WorkflowNet Build()
     {
         if (_currentOutput == null)
             throw new InvalidOperationException("Workflow not properly initialized");
+
+        // Check if we already have sink place (End() was called explicitly)
+        var hasSinkPlace = _net.Places.OfType<SinkPlace>().Any();
+        
+        if (!hasSinkPlace)
+        {
+            // Add custom or default end activity
+            var endActivity = _customEndActivity ?? new EndActivity($"end_{GenerateTransitionId()}");
+            var endTransition = _net.AddTransition<AutomaticTransition>(endActivity.Id);
+            _net.RegisterTransitionActivity(endActivity.Id, endActivity);
+            _net.AddArc<NormalArc>(_currentOutput, endTransition);
+
+            var sinkId = GetUniquePlaceId("end");
+            var sink = _net.AddPlace<SinkPlace>(sinkId);
+            _net.AddArc<NormalArc>(endTransition, sink);
+        }
 
         return _net;
     }

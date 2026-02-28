@@ -117,4 +117,75 @@ public class PetriNetExecutionTests
         // Act & Assert
         t1.IsEnabled().Should().BeFalse();
     }
+
+    [Fact]
+    public void MultipleInputPlaces_Should_SynchronizeAndConsumeAllTokens()
+    {
+        // Arrange: AND-join pattern (p1, p2) -> t1 -> p_out
+        var net = new PetriNet();
+        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p2 = net.AddPlace<NormalPlace>("p2", initialTokens: 1);
+        var pOut = net.AddPlace<NormalPlace>("p_out");
+        var t1 = net.AddTransition<AutomaticTransition>("t1");
+
+        net.AddArc<NormalArc>(p1, t1);
+        net.AddArc<NormalArc>(p2, t1);
+        net.AddArc<NormalArc>(t1, pOut);
+
+        // Act & Assert: transition enabled when ALL inputs have tokens
+        t1.IsEnabled().Should().BeTrue();
+
+        // Fire the transition
+        net.FireTransition(t1);
+
+        // Assert: ALL input tokens consumed, output token produced
+        p1.TokenCount.Should().Be(0);
+        p2.TokenCount.Should().Be(0);
+        pOut.TokenCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void MultipleInputPlaces_Should_NotBeEnabled_WhenAnyInputLacksTokens()
+    {
+        // Arrange: AND-join with one empty input
+        var net = new PetriNet();
+        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p2 = net.AddPlace<NormalPlace>("p2"); // No tokens
+        var pOut = net.AddPlace<NormalPlace>("p_out");
+        var t1 = net.AddTransition<AutomaticTransition>("t1");
+
+        net.AddArc<NormalArc>(p1, t1);
+        net.AddArc<NormalArc>(p2, t1);
+        net.AddArc<NormalArc>(t1, pOut);
+
+        // Act & Assert: NOT enabled when any input lacks tokens
+        t1.IsEnabled().Should().BeFalse();
+    }
+
+    [Fact]
+    public void MultipleInputPlaces_WithWeights_Should_RequireAllTokensPresent()
+    {
+        // Arrange: weighted AND-join requiring 2 tokens from p1 and 3 from p2
+        var net = new PetriNet();
+        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 2);
+        var p2 = net.AddPlace<NormalPlace>("p2", initialTokens: 3);
+        var pOut = net.AddPlace<NormalPlace>("p_out");
+        var t1 = net.AddTransition<AutomaticTransition>("t1");
+
+        var arc1 = net.AddArc<NormalArc>(p1, t1);
+        arc1.Weight = 2;
+        var arc2 = net.AddArc<NormalArc>(p2, t1);
+        arc2.Weight = 3;
+        net.AddArc<NormalArc>(t1, pOut);
+
+        // Act & Assert: enabled with sufficient tokens in both places
+        t1.IsEnabled().Should().BeTrue();
+
+        // Fire and verify correct consumption
+        net.FireTransition(t1);
+
+        p1.TokenCount.Should().Be(0);
+        p2.TokenCount.Should().Be(0);
+        pOut.TokenCount.Should().Be(1);
+    }
 }

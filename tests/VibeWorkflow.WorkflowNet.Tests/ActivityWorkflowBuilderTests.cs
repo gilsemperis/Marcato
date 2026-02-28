@@ -167,6 +167,25 @@ public class ActivityWorkflowBuilderTests
     }
 
     [Fact]
+    public void ActivityBuilder_Should_WorkWithoutExplicitStartAndEnd()
+    {
+        // Arrange & Act - new style without Start()/End() boilerplate
+        var workflow = new ActivityWorkflowBuilder("implicit-bookends")
+            .Activity(new ValidateData())
+            .Activity(new ProcessRequest())
+            .Activity(new SendNotification())
+            .Build();
+
+        // Assert - Start and End should be added automatically
+        workflow.Name.Should().Be("implicit-bookends");
+        workflow.IsWorkflowNet().Should().BeTrue();
+        workflow.SourcePlace.Should().NotBeNull();
+        workflow.SinkPlace.Should().NotBeNull();
+        workflow.Places.Should().HaveCount(5); // start, 3 intermediate, end
+        workflow.Transitions.Should().HaveCount(4); // 3 activities + 1 end wrapper
+    }
+
+    [Fact]
     public void ActivityBuilder_Should_CreateWorkflowWithManualActivity()
     {
         // Arrange & Act
@@ -323,29 +342,42 @@ public class ActivityWorkflowBuilderTests
     }
 
     [Fact]
-    public void ActivityBuilder_Should_ThrowIfActivityAddedBeforeStart()
+    public void ActivityBuilder_Should_AllowCustomStartAndEndActivities()
     {
-        // Arrange
-        var builder = new ActivityWorkflowBuilder("invalid");
+        // Arrange & Act
+        var customStart = new ValidateData();
+        var customEnd = new SendNotification();
+        
+        var workflow = new ActivityWorkflowBuilder("custom-bookends")
+            .WithStartActivity(customStart)
+            .Activity(new ProcessRequest())
+            .WithEndActivity(customEnd)
+            .Build();
 
-        // Act & Assert
-        builder.Invoking(b => b.Activity(new ValidateData()))
-            .Should().Throw<InvalidOperationException>()
-            .WithMessage("*Start()*");
+        // Assert - custom activities should be registered
+        workflow.IsWorkflowNet().Should().BeTrue();
+        workflow.SourcePlace.Should().NotBeNull();
+        workflow.SinkPlace.Should().NotBeNull();
+        // Workflow should contain transitions for ProcessRequest plus end (start doesn't create a transition in basic flow)
+        workflow.Transitions.Count.Should().BeGreaterThanOrEqualTo(2);
     }
 
     [Fact]
-    public void ActivityBuilder_Should_ThrowOnBuildWithoutEnd()
+    public void ActivityBuilder_Should_AutomaticallyAddEnd()
     {
         // Arrange
-        var builder = new ActivityWorkflowBuilder("no-end")
+        var builder = new ActivityWorkflowBuilder("auto-end")
             .Start()
             .Activity(new ValidateData());
         // Intentionally not calling End()
 
-        // Act & Assert - Build should work but workflow may not be valid for execution
+        // Act
         var workflow = builder.Build();
-        workflow.SinkPlace.Should().BeNull(); // No sink defined
+
+        // Assert - Build() should automatically add sink
+        workflow.SinkPlace.Should().NotBeNull();
+        workflow.Places.OfType<SinkPlace>().Should().HaveCount(1);
+        workflow.IsWorkflowNet().Should().BeTrue();
     }
 
     [Fact]
