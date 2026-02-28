@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("VibeWorkflow.WorkflowNet")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+85c519c83a141c84c4116b05512f9779a004fbf5")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+3b53a0132455d832ed37f0246e48d93c146830e3")]
 [assembly: System.Reflection.AssemblyProductAttribute("VibeWorkflow.WorkflowNet")]
 [assembly: System.Reflection.AssemblyTitleAttribute("VibeWorkflow.WorkflowNet")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

@@ -482,4 +482,56 @@ public class ActivityWorkflowBuilderTests
         workflow.Transitions.Should().HaveCount(9); // 8 activities + 1 end wrapper
         workflow.Places.Should().HaveCount(10); // start + 8 intermediate + end
     }
+
+    [Fact]
+    public void ActivityBuilder_Should_SupportOptionalStart()
+    {
+        // Arrange & Act - using optional Start() method
+        var workflow = new ActivityWorkflowBuilder("with-start")
+            .Start()
+            .Activity(new ValidateData())
+            .Activity(new ProcessRequest())
+            .Build();
+
+        // Assert
+        workflow.Name.Should().Be("with-start");
+        workflow.IsWorkflowNet().Should().BeTrue();
+        workflow.SourcePlace.Should().NotBeNull();
+        workflow.SinkPlace.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void ActivityBuilder_Should_SupportOptionalEnd()
+    {
+        // Arrange & Act - using optional End() method
+        var workflow = new ActivityWorkflowBuilder("with-end")
+            .Activity(new ValidateData())
+            .Activity(new ProcessRequest())
+            .End()
+            .Build();
+
+        // Assert
+        workflow.Name.Should().Be("with-end");
+        workflow.IsWorkflowNet().Should().BeTrue();
+        workflow.SourcePlace.Should().NotBeNull();
+        workflow.SinkPlace.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void ActivityBuilder_Should_SupportBothStartAndEnd()
+    {
+        // Arrange & Act - using both optional Start() and End() methods
+        var workflow = new ActivityWorkflowBuilder("with-both")
+            .Start()
+            .Activity(new ValidateData())
+            .Activity(new ProcessRequest())
+            .End()
+            .Build();
+
+        // Assert
+        workflow.Name.Should().Be("with-both");
+        workflow.IsWorkflowNet().Should().BeTrue();
+        workflow.SourcePlace.Should().NotBeNull();
+        workflow.SinkPlace.Should().NotBeNull();
+    }
 }

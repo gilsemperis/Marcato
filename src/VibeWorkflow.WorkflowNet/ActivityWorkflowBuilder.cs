@@ -49,9 +49,8 @@ public class ActivityWorkflowBuilder
 
     /// <summary>
     /// Start the workflow with a source place
-    /// [Deprecated] This is now called automatically in the constructor
+    /// Optional: source place is created automatically in the constructor
     /// </summary>
-    [Obsolete("Start() is now called automatically. You can safely remove this call.", false)]
     public ActivityWorkflowBuilder Start()
     {
         // No-op: source place already created in constructor
@@ -187,9 +186,8 @@ public class ActivityWorkflowBuilder
 
     /// <summary>
     /// End the workflow with a sink place
-    /// [Deprecated] This is now called automatically by Build() if needed
+    /// Optional: sink place is created automatically by Build() if needed
     /// </summary>
-    [Obsolete("End() is now called automatically by Build(). You can safely remove this call.", false)]
     public ActivityWorkflowBuilder End()
     {
         if (_currentOutput == null)
@@ -207,6 +205,8 @@ public class ActivityWorkflowBuilder
 
         return this;
     }
+
+
 
     /// <summary>
     /// Build and return the completed WorkflowNet
