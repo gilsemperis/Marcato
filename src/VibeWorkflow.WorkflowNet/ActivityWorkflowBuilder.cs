@@ -26,7 +26,7 @@ public class ActivityWorkflowBuilder
     /// </summary>
     public ActivityWorkflowBuilder Start()
     {
-        _currentOutput = _net.AddPlace<SourcePlace>("start", initialTokens: 1);
+        _currentOutput = _net.AddPlace<SourcePlace>("start", initialTokens: 0);
         return this;
     }
 
@@ -50,6 +50,9 @@ public class ActivityWorkflowBuilder
         var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
         _net.AddArc<NormalArc>(transition, nextPlace);
 
+        // Register the activity instance for this specific transition
+        _net.RegisterTransitionActivity(transId, activity);
+
         _currentOutput = nextPlace;
         return this;
     }
@@ -69,6 +72,9 @@ public class ActivityWorkflowBuilder
 
         var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
         _net.AddArc<NormalArc>(transition, nextPlace);
+
+        // Register the activity instance for this specific transition
+        _net.RegisterTransitionActivity(transId, activity);
 
         _currentOutput = nextPlace;
         return this;
@@ -91,6 +97,9 @@ public class ActivityWorkflowBuilder
         var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
         _net.AddArc<NormalArc>(transition, nextPlace);
 
+        // Register the activity instance for this specific transition
+        _net.RegisterTransitionActivity(transId, activity);
+
         _currentOutput = nextPlace;
         return this;
     }
@@ -110,6 +119,9 @@ public class ActivityWorkflowBuilder
 
         var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
         _net.AddArc<NormalArc>(transition, nextPlace);
+
+        // Register the activity instance for this specific transition
+        _net.RegisterTransitionActivity(transId, activity);
 
         _currentOutput = nextPlace;
         return this;
@@ -153,7 +165,9 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var endTransition = _net.AddTransition<AutomaticTransition>(GenerateTransitionId());
+        var endActivity = new EndActivity($"end_{GenerateTransitionId()}");
+        var endTransition = _net.AddTransition<AutomaticTransition>(endActivity.Id);
+        _net.RegisterTransitionActivity(endActivity.Id, endActivity);
         _net.AddArc<NormalArc>(_currentOutput, endTransition);
 
         var sinkId = GetUniquePlaceId("end");
@@ -241,6 +255,14 @@ public class ActivityWorkflowBuilder
         return _net.AddTransition<AutomaticTransition>(id);
     }
 
+    /// <summary>
+    /// Internal: Register an activity for a transition
+    /// </summary>
+    internal void RegisterTransitionActivity(string transitionId, Activity activity)
+    {
+        _net.RegisterTransitionActivity(transitionId, activity);
+    }
+
     private string GeneratePlaceId() => $"p{_placeCounter++}";
     private string GenerateTransitionId() => $"t{_transitionCounter++}";
 
@@ -272,6 +294,7 @@ public class DecisionBuilder
     private readonly Place _input;
     private readonly string _decisionId;
     private readonly Transition _decisionTransition;
+    private readonly XorSplitActivity _splitActivity;
     private readonly List<(Func<IDictionary<string, object>, bool> Condition, BranchBuilder Branch, Place Start)> _branches = new();
     private BranchBuilder? _elseBranch;
     private Place? _elseStart;
@@ -281,7 +304,11 @@ public class DecisionBuilder
         _parent = parent;
         _input = input;
         _decisionId = decisionId;
-        _decisionTransition = _parent.AddTransition(_decisionId + "_decision");
+        
+        // Create XOR-split routing activity
+        _splitActivity = new XorSplitActivity(_decisionId + "_split");
+        _decisionTransition = _parent.AddTransition(_splitActivity.Id);
+        _parent.RegisterTransitionActivity(_splitActivity.Id, _splitActivity);
         _parent.AddArc<NormalArc>(_input, _decisionTransition);
     }
 
@@ -315,8 +342,12 @@ public class DecisionBuilder
     /// </summary>
     internal Place Join()
     {
-        var joinTransition = _parent.AddTransition(_decisionId + "_join_t");
-        var joinPlace = _parent.AddPlace(_decisionId + "_join_p");
+        var joinId = _decisionId + "_join";
+        var joinActivity = new XorJoinActivity(joinId);
+        var joinTransition = _parent.AddTransition(joinId);
+        _parent.RegisterTransitionActivity(joinId, joinActivity);
+        
+        var joinPlace = _parent.AddPlace(joinId + "_p");
         _parent.AddArc<NormalArc>(joinTransition, joinPlace);
 
         foreach (var (_, branch, _) in _branches)
@@ -347,13 +378,20 @@ public class ForkBuilder
     private readonly ActivityWorkflowBuilder _parent;
     private readonly Place _input;
     private readonly Transition _forkTransition;
+    private readonly AndSplitActivity _forkActivity;
     private readonly List<BranchBuilder> _branches = new();
+    private readonly string _forkId;
 
     public ForkBuilder(ActivityWorkflowBuilder parent, Place input)
     {
         _parent = parent;
         _input = input;
-        _forkTransition = _parent.AddTransition("fork");
+        _forkId = "fork_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        
+        // Create AND-split routing activity
+        _forkActivity = new AndSplitActivity(_forkId);
+        _forkTransition = _parent.AddTransition(_forkId);
+        _parent.RegisterTransitionActivity(_forkId, _forkActivity);
         _parent.AddArc<NormalArc>(_input, _forkTransition);
     }
 
@@ -362,7 +400,7 @@ public class ForkBuilder
     /// </summary>
     public ForkBuilder Branch(Action<BranchBuilder> configure)
     {
-        var branchStart = _parent.AddPlace("fork_branch_" + _branches.Count);
+        var branchStart = _parent.AddPlace(_forkId + "_branch_" + _branches.Count);
         _parent.AddArc<NormalArc>(_forkTransition, branchStart);
 
         var branch = new BranchBuilder(_parent, branchStart);
@@ -376,8 +414,12 @@ public class ForkBuilder
     /// </summary>
     internal Place Join()
     {
-        var joinTransition = _parent.AddTransition("fork_join_t");
-        var joinPlace = _parent.AddPlace("fork_join_p");
+        var joinId = _forkId + "_join";
+        var joinActivity = new AndJoinActivity(joinId);
+        var joinTransition = _parent.AddTransition(joinId);
+        _parent.RegisterTransitionActivity(joinId, joinActivity);
+        
+        var joinPlace = _parent.AddPlace(joinId + "_p");
         _parent.AddArc<NormalArc>(joinTransition, joinPlace);
 
         foreach (var branch in _branches)

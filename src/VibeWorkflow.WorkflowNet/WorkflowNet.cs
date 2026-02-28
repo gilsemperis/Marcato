@@ -11,6 +11,11 @@ namespace VibeWorkflow.WorkflowNet;
 public class WorkflowNet : VibeWorkflow.PetriNet.PetriNet
 {
     /// <summary>
+    /// Maps transition IDs to their corresponding activity instances
+    /// </summary>
+    private readonly Dictionary<string, Activity> _transitionActivities = new();
+
+    /// <summary>
     /// Source place (unique start place)
     /// </summary>
     public SourcePlace? SourcePlace => Places.OfType<SourcePlace>().FirstOrDefault();
@@ -19,6 +24,23 @@ public class WorkflowNet : VibeWorkflow.PetriNet.PetriNet
     /// Sink place (unique end place)
     /// </summary>
     public SinkPlace? SinkPlace => Places.OfType<SinkPlace>().FirstOrDefault();
+
+    /// <summary>
+    /// Register an activity for a specific transition
+    /// </summary>
+    public void RegisterTransitionActivity(string transitionId, Activity activity)
+    {
+        _transitionActivities[transitionId] = activity;
+    }
+
+    /// <summary>
+    /// Get the activity associated with a transition, if any
+    /// </summary>
+    public Activity? GetTransitionActivity(string transitionId)
+    {
+        _transitionActivities.TryGetValue(transitionId, out var activity);
+        return activity;
+    }
 
     /// <summary>
     /// Determine if this Petri net satisfies WF-net structural properties

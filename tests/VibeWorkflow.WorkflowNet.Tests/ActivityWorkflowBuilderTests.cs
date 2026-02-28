@@ -5,16 +5,145 @@ using Xunit;
 namespace VibeWorkflow.WorkflowNet.Tests;
 
 // Sample activities for testing
-public class ValidateData : Activity { }
-public class ProcessRequest : Activity { }
-public class SendNotification : Activity { }
-public class WaitForApproval : Activity { }
-public class ReserveResource : Activity { }
-public class AllocateInventory : Activity { }
-public class NotifyWarehouse : Activity { }
-public class ShipOrder : Activity { }
-public class UpdateMetrics : Activity { }
-public class RetryOperation : Activity { }
+public class ValidateData : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Validating data");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("validated", true);
+        return result;
+    }
+}
+
+public class ProcessRequest : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Processing request");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("processed", true);
+        return result;
+    }
+}
+
+public class SendNotification : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Sending notification");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("notified", true);
+        return result;
+    }
+}
+
+public class WaitForApproval : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Waiting for approval");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("approved", true);
+        return result;
+    }
+}
+
+public class ReserveResource : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Reserving resource");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("reserved", true);
+        return result;
+    }
+}
+
+public class AllocateInventory : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Allocating inventory");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("allocated", true);
+        return result;
+    }
+}
+
+public class NotifyWarehouse : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Notifying warehouse");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("warehouse_notified", true);
+        return result;
+    }
+}
+
+public class ShipOrder : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Shipping order");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("shipped", true);
+        return result;
+    }
+}
+
+public class UpdateMetrics : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Updating metrics");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("metrics_updated", true);
+        return result;
+    }
+}
+
+public class RetryOperation : Activity 
+{ 
+    public override async Task<TokenData> Execute()
+    {
+        Log("Retrying operation");
+        var data = GetIncomingToken().Data;
+        var result = new TokenData();
+        foreach (var key in data.Keys)
+            result.SetValue(key, data[key]);
+        result.SetValue("retried", true);
+        return result;
+    }
+}
 
 public class ActivityWorkflowBuilderTests
 {
