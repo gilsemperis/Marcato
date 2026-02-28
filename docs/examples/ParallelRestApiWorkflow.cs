@@ -226,7 +226,6 @@ public class ParallelRestApiWorkflow
     public WorkflowNet BuildWorkflow()
     {
         return new ActivityWorkflowBuilder("parallel-api-workflow")
-            .Start()
             
             // Parallel fork: fetch user info and valid zip codes simultaneously
             .Fork(fork => fork
@@ -248,7 +247,6 @@ public class ParallelRestApiWorkflow
                     .Activity(new LogErrorActivity()))
             )
             
-            .End()
             .Build();
     }
 

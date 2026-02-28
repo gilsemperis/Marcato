@@ -63,7 +63,6 @@ public class ProcessPaymentActivity : Activity
 
 ```csharp
 var workflow = new ActivityWorkflowBuilder("order-workflow")
-    .Start()
     .Activity(new ValidateOrderActivity())
     .Decision("validation-result", decision => decision
         .Then(ctx => ctx.TryGetValue("isValid", out var valid) && (bool)valid,
@@ -73,7 +72,6 @@ var workflow = new ActivityWorkflowBuilder("order-workflow")
         .Else(invalidBranch => invalidBranch
             .Activity(new NotifyCustomerActivity()))
     )
-    .End()
     .Build();
 ```
 
@@ -101,37 +99,31 @@ Console.WriteLine($"Execution Log:\n{string.Join("\n", instance.ExecutionLog)}")
 ### Sequential
 
 ```csharp
-.Start()
 .Activity(new StepOne())
 .Activity(new StepTwo())
 .Activity(new StepThree())
-.End()
 ```
 
 ### Parallel (Fork/Join)
 
 ```csharp
-.Start()
 .Fork(fork => fork
     .Branch(b => b.Activity(new TaskA()))
     .Branch(b => b.Activity(new TaskB()))
     .Branch(b => b.Activity(new TaskC()))
 )
 .Activity(new MergeResults())  // Waits for all branches
-.End()
 ```
 
 ### Conditional (Decision)
 
 ```csharp
-.Start()
 .Activity(new EvaluateData())
 .Decision("check-condition", decision => decision
     .Then(ctx => SomeCondition(ctx),
         thenBranch => thenBranch.Activity(new HandleTrue()))
     .Else(elseBranch => elseBranch.Activity(new HandleFalse()))
 )
-.End()
 ```
 
 ## Project Structure

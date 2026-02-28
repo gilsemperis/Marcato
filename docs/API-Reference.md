@@ -18,7 +18,7 @@ public class ActivityWorkflowBuilder
 
 ### Start()
 
-Initializes the workflow with a source place.
+Optionally initializes the workflow with an explicit source place. A source place is created automatically by the constructor, so this method is optional.
 
 ```csharp
 public ActivityWorkflowBuilder Start()
@@ -27,13 +27,15 @@ public ActivityWorkflowBuilder Start()
 **Usage:**
 ```csharp
 var builder = new ActivityWorkflowBuilder("my-workflow")
-    .Start()
+    .Start()  // Optional - source place already created
     // ... other methods
 ```
 
 **Notes:**
-- Must be called before adding activities
-- Creates the workflow's source place (initial state)
+- Source place is created automatically in the constructor
+- Calling `Start()` is optional for backward compatibility
+- Useful when explicitly showing workflow intent
+- Has no effect - provided for code clarity and backward compatibility
 
 ---
 
@@ -129,7 +131,7 @@ public ActivityWorkflowBuilder Decision(
 
 ### End()
 
-Completes the workflow definition with a sink place.
+Optionally completes the workflow definition with an explicit sink place. A sink place is created automatically by `Build()` if not explicitly set, so this method is optional.
 
 ```csharp
 public ActivityWorkflowBuilder End()
@@ -138,13 +140,14 @@ public ActivityWorkflowBuilder End()
 **Usage:**
 ```csharp
 .Activity(new FinalStep())
-.End()
+.End()  // Optional - sink place created automatically by Build()
 .Build();
 ```
 
 **Notes:**
-- Must be called before `Build()`
-- Creates the workflow's sink place (final state)
+- Sink place is created automatically by `Build()` if needed
+- Calling `End()` is optional for backward compatibility
+- Useful when explicitly showing workflow intent
 
 ---
 

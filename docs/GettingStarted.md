@@ -38,15 +38,13 @@ public class SendEmailActivity : Activity
 
 ### 2. Workflow Definition
 
-Use `ActivityWorkflowBuilder` to define workflows with a fluent API:
+Use `ActivityWorkflowBuilder` to define workflows with a fluent API (source and sink places are created automatically):
 
 ```csharp
 var workflow = new ActivityWorkflowBuilder("order-workflow")
-    .Start()
     .Activity(new ValidateOrderActivity())
     .Activity(new ProcessPaymentActivity())
     .Activity(new ShipOrderActivity())
-    .End()
     .Build();
 ```
 
@@ -82,11 +80,9 @@ Activities execute one after another:
 
 ```csharp
 var workflow = new ActivityWorkflowBuilder("sequential")
-    .Start()
     .Activity(new StepOne())
     .Activity(new StepTwo())
     .Activity(new StepThree())
-    .End()
     .Build();
 ```
 
@@ -96,14 +92,12 @@ Multiple activities execute concurrently, then synchronize:
 
 ```csharp
 var workflow = new ActivityWorkflowBuilder("parallel")
-    .Start()
     .Fork(fork => fork
         .Branch(b => b.Activity(new FetchUserData()))
         .Branch(b => b.Activity(new FetchPermissions()))
         .Branch(b => b.Activity(new FetchPreferences()))
     )
     .Activity(new MergeResults())  // Waits for all branches
-    .End()
     .Build();
 ```
 
@@ -113,7 +107,6 @@ Route based on data conditions:
 
 ```csharp
 var workflow = new ActivityWorkflowBuilder("conditional")
-    .Start()
     .Activity(new CheckInventory())
     .Decision("stock-check", decision => decision
         .Then(ctx => ctx.TryGetValue("inStock", out var stock) && (bool)stock,
@@ -124,7 +117,6 @@ var workflow = new ActivityWorkflowBuilder("conditional")
             .Activity(new NotifyCustomer())
             .Activity(new BackorderItem()))
     )
-    .End()
     .Build();
 ```
 
@@ -134,7 +126,6 @@ Combine patterns for sophisticated workflows:
 
 ```csharp
 var workflow = new ActivityWorkflowBuilder("complex")
-    .Start()
     .Activity(new ReceiveOrder())
     .Decision("order-type", decision => decision
         .Then(ctx => IsUrgent(ctx),
@@ -149,7 +140,6 @@ var workflow = new ActivityWorkflowBuilder("complex")
         )
     )
     .Activity(new FinalizeOrder())
-    .End()
     .Build();
 ```
 
