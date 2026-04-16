@@ -158,6 +158,68 @@ public class WorkflowNet : VibeWorkflow.PetriNet.PetriNet
 
         return visited;
     }
+
+    /// <summary>
+    /// Export the Petri net structure as YAML for debugging
+    /// </summary>
+    public string ToYaml()
+    {
+        var yaml = new System.Text.StringBuilder();
+        yaml.AppendLine("workflow:");
+        yaml.AppendLine($"  id: {Id}");
+        yaml.AppendLine();
+        
+        yaml.AppendLine("places:");
+        foreach (var place in Places.OrderBy(p => p.Id))
+        {
+            string placeType;
+            if (place is SourcePlace)
+                placeType = "Source";
+            else if (place is SinkPlace)
+                placeType = "Sink";
+            else
+                placeType = "Normal";
+                
+            yaml.AppendLine($"  - id: {place.Id}");
+            yaml.AppendLine($"    type: {placeType}");
+            yaml.AppendLine($"    tokens: {place.Tokens.Count}");
+            if (place.Tokens.Any())
+            {
+                yaml.AppendLine($"    token_data:");
+                foreach (var token in place.Tokens)
+                {
+                    yaml.AppendLine($"      - keys: [{string.Join(", ", token.Data.Keys)}]");
+                }
+            }
+        }
+        yaml.AppendLine();
+        
+        yaml.AppendLine("transitions:");
+        foreach (var transition in Transitions.OrderBy(t => t.Id))
+        {
+            yaml.AppendLine($"  - id: {transition.Id}");
+            var activity = GetTransitionActivity(transition.Id);
+            if (activity != null)
+            {
+                yaml.AppendLine($"    activity: {activity.GetType().Name}");
+            }
+        }
+        yaml.AppendLine();
+        
+        yaml.AppendLine("arcs:");
+        foreach (var arc in Arcs.OrderBy(a => a.Source.Id).ThenBy(a => a.Target.Id))
+        {
+            yaml.AppendLine($"  - source: {arc.Source.Id}");
+            yaml.AppendLine($"    target: {arc.Target.Id}");
+            yaml.AppendLine($"    type: {arc.GetType().Name}");
+            if (arc.Guard != null)
+            {
+                yaml.AppendLine($"    guarded: true");
+            }
+        }
+        
+        return yaml.ToString();
+    }
 }
 
 /// <summary>

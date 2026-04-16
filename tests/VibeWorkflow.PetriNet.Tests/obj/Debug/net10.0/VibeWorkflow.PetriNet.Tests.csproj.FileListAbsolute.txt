@@ -1,10 +1,5 @@
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\.msCoverageSourceRootsMapping_VibeWorkflow.PetriNet.Tests
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\CoverletSourceRootsMapping_VibeWorkflow.PetriNet.Tests
-D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.csproj.AssemblyReference.cache
-D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.GeneratedMSBuildEditorConfig.editorconfig
-D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.AssemblyInfoInputs.cache
-D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.AssemblyInfo.cs
-D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.csproj.CoreCompileInputs.cache
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\testhost.dll
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\xunit.abstractions.dll
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\testhost.exe
@@ -93,6 +88,11 @@ D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\zh-Hant\Micr
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\zh-Hant\Microsoft.VisualStudio.TestPlatform.Common.resources.dll
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\VibeWorkflow.PetriNet.dll
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\bin\Debug\net10.0\VibeWorkflow.PetriNet.pdb
+D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.csproj.AssemblyReference.cache
+D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.GeneratedMSBuildEditorConfig.editorconfig
+D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.AssemblyInfoInputs.cache
+D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.AssemblyInfo.cs
+D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.csproj.CoreCompileInputs.cache
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWork.BF1FC5AB.Up2Date
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\VibeWorkflow.PetriNet.Tests.dll
 D:\VibeWorkflow\tests\VibeWorkflow.PetriNet.Tests\obj\Debug\net10.0\refint\VibeWorkflow.PetriNet.Tests.dll

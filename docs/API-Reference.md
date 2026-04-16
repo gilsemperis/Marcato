@@ -129,7 +129,86 @@ public ActivityWorkflowBuilder Decision(
 
 ---
 
+### Repeat()
+
+Creates a while loop construct (XOR-split with loop-back). Body executes repeatedly while condition is true.
+
+```csharp
+public ActivityWorkflowBuilder Repeat(
+    string repeatId,
+    Action<RepeatBuilder> configure)
+```
+
+**Parameters:**
+- `repeatId`: Unique identifier for this loop
+- `configure`: Configuration action receiving a `RepeatBuilder`
+
+**Usage:**
+```csharp
+.Repeat("process-items", repeat => repeat
+    .While(
+        ctx => (int)ctx.GetValueOrDefault("itemCount", 0) < 10,
+        body => body
+            .Activity(new ProcessItemActivity())
+            .Activity(new IncrementCounterActivity())
+    )
+)
+```
+
+**Notes:**
+- Condition is evaluated at loop entry and after each body execution
+- Body executes zero or more times (condition tested before first execution)
+- Loop exit returns the token from the final iteration
+- Activities in body can mutate token data for condition re-evaluation
+- Supports nested loops and combinations with Fork/Decision patterns
+
+---
+
+## RepeatBuilder
+
+Configures the loop body and condition.
+
+### While()
+
+Defines the loop condition and body.
+
+```csharp
+public RepeatBuilder While(
+    Func<IDictionary<string, object>, bool> condition,
+    Action<BranchBuilder> configureBody)
+```
+
+**Parameters:**
+- `condition`: Predicate evaluated before each iteration to determine if body executes
+- `configureBody`: Configuration action receiving a `BranchBuilder` for defining loop body
+
+**Returns:**
+- `RepeatBuilder`: For chaining
+
+**Usage:**
+```csharp
+.Repeat("retry-operation", repeat => repeat
+    .While(
+        ctx => (int)ctx.GetValueOrDefault("attempts", 0) < 3,
+        body => body
+            .Activity(new AttemptOperationActivity())
+            .Activity(new IncrementAttemptsActivity())
+    )
+)
+```
+
+**Notes:**
+- Condition receives current token data as context
+- Body is a `BranchBuilder`, supporting all normal branch operations (Activity, Decision, Fork, nested Repeat)
+
+---
+
 ### End()
+
+Optionally completes the workflow definition with an explicit sink place. A sink place is created automatically by `Build()` if not explicitly set, so this method is optional.
+
+```csharp
+public ActivityWorkflowBuilder End()
 
 Optionally completes the workflow definition with an explicit sink place. A sink place is created automatically by `Build()` if not explicitly set, so this method is optional.
 

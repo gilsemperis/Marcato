@@ -150,3 +150,64 @@ internal class EndActivity : Activity
         return Task.FromResult(result);
     }
 }
+
+/// <summary>
+/// System-provided activity for while-loop cycling
+/// Routes token back to loop body based on condition evaluation
+/// </summary>
+internal class WhileLoopActivity : Activity
+{
+    public WhileLoopActivity(string id)
+    {
+        Id = id;
+    }
+
+    public override Task<TokenData> Execute()
+    {
+        Log($"[WhileLoop {Id}] EXECUTING - IncomingToken exists: {IncomingToken != null}");
+        
+        // Pass through incoming token data unchanged
+        // The Petri net arc guards determine if token loops back or exits
+        var result = new TokenData();
+        if (IncomingToken != null)
+        {
+            foreach (var kvp in IncomingToken.Data)
+            {
+                result.SetValue(kvp.Key, kvp.Value);
+            }
+        }
+        
+        Log($"[WhileLoop {Id}] RETURNING token");
+        return Task.FromResult(result);
+    }
+}
+
+/// <summary>
+/// System-provided activity for simple pass-through (no operation)
+/// Used for routing tokens without evaluation or transformation
+/// </summary>
+internal class PassthroughActivity : Activity
+{
+    public PassthroughActivity(string id)
+    {
+        Id = id;
+    }
+
+    public override Task<TokenData> Execute()
+    {
+        Log($"[Passthrough {Id}] routing token");
+        
+        // Pass through incoming token data unchanged
+        var result = new TokenData();
+        if (IncomingToken != null)
+        {
+            foreach (var kvp in IncomingToken.Data)
+            {
+                result.SetValue(kvp.Key, kvp.Value);
+            }
+        }
+        
+        return Task.FromResult(result);
+    }
+}
+

@@ -351,6 +351,206 @@ graph TD
 
 ---
 
+## Repetition Pattern (While Loop / XOR with Loop-back)
+
+### Semantic Definition
+
+```
+Activity A → XOR-split → [Body Executes] → loop-back (while true) OR exit (while false)
+```
+
+- **XOR-split (condition check)**: Token routed based on loop condition
+- **Loop body execution**: Activities execute sequentially
+- **Loop-back arc**: Token returns to condition re-evaluation if condition is true
+- **Exit path**: Token leaves loop when condition becomes false
+- Loop may execute zero, one, or many times
+
+### Implementation
+
+```csharp
+public class RepeatBuilder
+{
+    /// <summary>Define loop condition and body</summary>
+    public RepeatBuilder While(
+        Func<IDictionary<string, object>, bool> condition,
+        Action<BranchBuilder> defineBody)
+    {
+        // Creates guarded arcs:
+        // - condition true → body execution
+        // - condition false → loop exit
+        // - body output → back to condition re-evaluation
+        return this;
+    }
+}
+
+public class BranchBuilder
+{
+    /// <summary>Add a loop within this branch</summary>
+    public BranchBuilder Repeat(string repeatId, Action<RepeatBuilder> configure)
+    {
+        // Allows nesting loops in any branch context
+        return this;
+    }
+}
+```
+
+### Usage Example 1: Simple Retry Loop
+
+```csharp
+var workflow = new ActivityWorkflowBuilder("retry-operation")
+    .Activity(new InitializeAttemptsActivity())
+    .Repeat("retry-loop", repeat => repeat
+        .While(
+            ctx => (int)ctx.GetValueOrDefault("attempts", 0) < 3,
+            body => body
+                .Activity(new AttemptOperationActivity())
+                .Activity(new IncrementAttemptsActivity())
+        )
+    )
+    .Activity(new FinalizeActivity())
+    .Build();
+```
+
+**Petri Net Structure:**
+```
+InitializeAttempts → condition-check (XOR-split) →
+    [attempts<3: body-place → AttemptOperation → IncrementAttempts → condition-check (loop-back)]
+    [attempts≥3: exit-place → FinalizeActivity]
+```
+
+### Usage Example 2: Accumulating Loop
+
+```csharp
+var workflow = new ActivityWorkflowBuilder("process-items")
+    .Activity(new InitializeProcessActivity())
+    .Repeat("item-loop", repeat => repeat
+        .While(
+            ctx => (int)ctx.GetValueOrDefault("itemIndex", 0) < (int)ctx.GetValueOrDefault("itemCount", 0),
+            body => body
+                .Activity(new FetchItemActivity())
+                .Activity(new ProcessItemActivity())
+                .Activity(new AppendResultActivity())  // Accumulates in token data
+                .Activity(new IncrementIndexActivity())
+        )
+    )
+    .Activity(new CompileResultsActivity())
+    .Build();
+```
+
+**Semantic:** Iterates through items, processing each and accumulating results in token data.
+
+### Usage Example 3: Nested Loop with Decision
+
+```csharp
+var workflow = new ActivityWorkflowBuilder("nested-control-flow")
+    .Activity(new InitializeLoopsActivity())
+    .Repeat("outer-loop", repeat => repeat
+        .While(
+            ctx => (int)ctx.GetValueOrDefault("batch", 0) < 5,
+            outerBody => outerBody
+                .Repeat("inner-loop", innerRepeat => innerRepeat
+                    .While(
+                        ctx => (int)ctx.GetValueOrDefault("itemInBatch", 0) < 10,
+                        innerBody => innerBody
+                            .Activity(new ProcessBatchItemActivity())
+                            .Activity(new IncrementItemCountActivity())
+                    )
+                )
+                .Activity(new FlushBatchActivity())
+                .Activity(new IncrementBatchActivity())
+                .Activity(new ResetItemCountActivity())
+        )
+    )
+    .Activity(new CompleteAllBatchesActivity())
+    .Build();
+```
+
+**Semantic:** Outer loop batches data in groups of 10; inner loop processes items within each batch; nested loops fully characterized.
+
+### Usage Example 4: Loop within Decision
+
+```csharp
+var workflow = new ActivityWorkflowBuilder("conditional-retry")
+    .Activity(new EvaluateStrategyActivity())
+    .Decision("strategy", decision => decision
+        .Then(
+            ctx => ctx["strategy"] as string == "retry",
+            retryBranch => retryBranch
+                .Repeat("retry", repeat => repeat
+                    .While(
+                        ctx => (int)ctx.GetValueOrDefault("attempts", 0) < 5,
+                        body => body
+                            .Activity(new AttemptActivity())
+                            .Activity(new IncrementAttemptsActivity())
+                    )
+                )
+        )
+        .Else(skipBranch => skipBranch
+            .Activity(new SkipActivity())
+        )
+    )
+    .Build();
+```
+
+**Semantic:** Retry strategy conditionally enables loop; skip strategy bypasses loop entirely.
+
+### Usage Example 5: Loop within Fork
+
+```csharp
+var workflow = new ActivityWorkflowBuilder("parallel-processing")
+    .Activity(new InitializeWorkActivity())
+    .Fork(fork => fork
+        .Branch("data-branch", dataBranch => dataBranch
+            .Repeat("data-loop", repeat => repeat
+                .While(
+                    ctx => (int)ctx.GetValueOrDefault("dataIndex", 0) < (int)ctx.GetValueOrDefault("dataCount", 0),
+                    body => body
+                        .Activity(new ProcessDataActivity())
+                        .Activity(new IncrementDataIndexActivity())
+                )
+            )
+        )
+        .Branch("validation-branch", validationBranch => validationBranch
+            .Repeat("validation-loop", repeat => repeat
+                .While(
+                    ctx => (int)ctx.GetValueOrDefault("validationIndex", 0) < (int)ctx.GetValueOrDefault("validationCount", 0),
+                    body => body
+                        .Activity(new ValidateItemActivity())
+                        .Activity(new IncrementValidationIndexActivity())
+                )
+            )
+        )
+    )
+    .Activity(new MergeResultsActivity())
+    .Build();
+```
+
+**Semantic:** Independent loops run in parallel; each branch processes its dataset independently; AND-join waits for both loops to complete.
+
+### Petri Net Representation
+
+```mermaid
+graph TD
+    A[Activity A] --> Split[Loop Condition<br/>XOR-split]
+    Split -->|condition true| Body[Body Start Place]
+    Split -->|condition false| Exit[Exit Place]
+    Body --> T1[Body Activities]
+    T1 --> End[Body End Place]
+    End --> Split
+    Exit --> Next[Activity B]
+```
+
+**Key characteristics:**
+- XOR-split evaluates condition on arriving token
+- Body executes ONLY if condition is true
+- Loop-back arc from body output to XOR-split input
+- Exit arc when condition is false
+- Condition is re-evaluated after each body iteration
+- Loop may execute zero times (if condition false initially)
+- Loop exit carries token from final iteration
+
+---
+
 ## Guard Condition Evaluation
 
 Guards are evaluated on the workflow context (Variables dictionary):
@@ -362,15 +562,16 @@ Guards are evaluated on the workflow context (Variables dictionary):
 )
 ```
 
-Internally translated to arc guards:
+Loop conditions similarly access token data:
 
 ```csharp
-arc.Guard = context => 
-{
-    var userRole = context["user_role"] as string;
-    return userRole == "admin";
-};
+.While(
+    ctx => (int)ctx.GetValueOrDefault("attempts", 0) < 3,
+    body => { ... }
+)
 ```
+
+Internally translated to arc guards for loop-back and exit arcs.
 
 ---
 
@@ -379,8 +580,9 @@ arc.Guard = context =>
 | Pattern | Benefit |
 |---------|---------|
 | **Nested Builders** | Type-safe, discoverable fluent API |
-| **Semantic Clarity** | Fork = parallel, Decision = exclusive |
+| **Semantic Clarity** | Fork = parallel, Decision = exclusive, Repeat = loop |
 | **Petri Net Mapping** | Direct correspondence to WF-net patterns |
-| **Composability** | Arbitrary nesting of patterns |
-| **Guard Flexibility** | Lambda expressions for conditions |
+| **Composability** | Arbitrary nesting of patterns (loops in decisions, forks, etc.) |
+| **Guard Flexibility** | Lambda expressions for conditions and loop predicates |
 | **Implicit Plumbing** | Builder manages places/transitions/arcs |
+| **Loop Semantics** | Condition re-evaluation, explicit loop-back, exit path |

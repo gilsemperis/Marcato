@@ -1,0 +1,26 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  VibeWorkflow.PetriNet -> D:\VibeWorkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.dll
+  VibeWorkflow.WorkflowNet -> D:\VibeWorkflow\src\VibeWorkflow.WorkflowNet\bin\Debug\net10.0\VibeWorkflow.WorkflowNet.dll
+  VibeWorkflow.WorkflowNet.Tests -> D:\VibeWorkflow\tests\VibeWorkflow.WorkflowNet.Tests\bin\Debug\net10.0\VibeWorkflow.WorkflowNet.Tests.dll
+Test run for D:\VibeWorkflow\tests\VibeWorkflow.WorkflowNet.Tests\bin\Debug\net10.0\VibeWorkflow.WorkflowNet.Tests.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.1 (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.28]     VibeWorkflow.WorkflowNet.Tests.RepeatWorkflowBuilderTests.Repeat_WhileFalseInitially_SkipsBody [FAIL]
+  Failed VibeWorkflow.WorkflowNet.Tests.RepeatWorkflowBuilderTests.Repeat_WhileFalseInitially_SkipsBody [69 ms]
+  Error Message:
+   Expected sinkData.GetValueOrDefault("counter") to be 0, but found <null>.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.AddPreFormattedFailure(String formattedFailureMessage)
+   at FluentAssertions.Execution.AssertionChain.FailWith(Func`1 getFailureReason)
+   at FluentAssertions.Execution.AssertionChain.FailWith(Func`1 getFailureReason)
+   at FluentAssertions.Execution.AssertionChain.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.ObjectAssertions`2.Be(TSubject expected, String because, Object[] becauseArgs)
+   at VibeWorkflow.WorkflowNet.Tests.RepeatWorkflowBuilderTests.Repeat_WhileFalseInitially_SkipsBody() in D:\VibeWorkflow\tests\VibeWorkflow.WorkflowNet.Tests\RepeatWorkflowBuilderTests.cs:line 239
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:     1, Passed:     0, Skipped:     0, Total:     1, Duration: 78 ms - VibeWorkflow.WorkflowNet.Tests.dll (net10.0)

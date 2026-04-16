@@ -120,6 +120,31 @@ var workflow = new ActivityWorkflowBuilder("conditional")
     .Build();
 ```
 
+### Repetition (While Loop)
+
+Execute activities repeatedly while a condition is true:
+
+```csharp
+var workflow = new ActivityWorkflowBuilder("with-loop")
+    .Activity(new InitializeCounter())
+    .Repeat("process-items", repeat => repeat
+        .While(
+            ctx => (int)ctx.GetValueOrDefault("count", 0) < 5,
+            body => body
+                .Activity(new ProcessItem())
+                .Activity(new IncrementCounter())
+        )
+    )
+    .Activity(new FinalizeProcessing())
+    .Build();
+```
+
+**Notes:**
+- Condition is checked before each iteration (may execute zero times)
+- Body can be any activities, decisions, or nested loops
+- Token data from final iteration is passed to next activity
+- Use for iterative processing: retry logic, batching, accumulation
+
 ### Complex Patterns
 
 Combine patterns for sophisticated workflows:
