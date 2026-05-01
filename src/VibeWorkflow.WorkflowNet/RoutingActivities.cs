@@ -211,3 +211,33 @@ internal class PassthroughActivity : Activity
     }
 }
 
+/// <summary>
+/// System-provided activity for while-loop condition evaluation
+/// Routes token to loop body or exit based on guard conditions
+/// </summary>
+internal class IterateConditionActivity : Activity
+{
+    public IterateConditionActivity(string id)
+    {
+        Id = id;
+    }
+
+    public override Task<TokenData> Execute()
+    {
+        Log("Iterate-condition: evaluating loop condition");
+        
+        // Pass through incoming token data unchanged
+        // The Petri net arc guards determine if token loops back or exits
+        var result = new TokenData();
+        if (IncomingToken != null)
+        {
+            foreach (var kvp in IncomingToken.Data)
+            {
+                result.SetValue(kvp.Key, kvp.Value);
+            }
+        }
+        
+        return Task.FromResult(result);
+    }
+}
+

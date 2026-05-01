@@ -9,3 +9,15 @@ D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNe
 D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\refint\VibeWorkflow.PetriNet.dll
 D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.pdb
 D:\VibeWorkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\ref\VibeWorkflow.PetriNet.dll
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.deps.json
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.dll
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\bin\Debug\net10.0\VibeWorkflow.PetriNet.pdb
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.GeneratedMSBuildEditorConfig.editorconfig
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.AssemblyInfoInputs.cache
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.AssemblyInfo.cs
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.csproj.CoreCompileInputs.cache
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.sourcelink.json
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.dll
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\refint\VibeWorkflow.PetriNet.dll
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\VibeWorkflow.PetriNet.pdb
+C:\Semperis\vibeworkflow\src\VibeWorkflow.PetriNet\obj\Debug\net10.0\ref\VibeWorkflow.PetriNet.dll

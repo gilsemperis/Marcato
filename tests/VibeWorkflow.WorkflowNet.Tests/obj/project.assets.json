@@ -987,25 +987,23 @@
     ]
   },
   "packageFolders": {
-    "C:\\Users\\gil\\.nuget\\packages\\": {},
-    "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages": {},
+    "C:\\Users\\GilKirkpatrick\\.nuget\\packages\\": {},
     "C:\\Program Files\\dotnet\\sdk\\NuGetFallbackFolder": {}
   },
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "D:\\VibeWorkflow\\tests\\VibeWorkflow.WorkflowNet.Tests\\VibeWorkflow.WorkflowNet.Tests.csproj",
+      "projectUniqueName": "C:\\Semperis\\vibeworkflow\\tests\\VibeWorkflow.WorkflowNet.Tests\\VibeWorkflow.WorkflowNet.Tests.csproj",
       "projectName": "VibeWorkflow.WorkflowNet.Tests",
-      "projectPath": "D:\\VibeWorkflow\\tests\\VibeWorkflow.WorkflowNet.Tests\\VibeWorkflow.WorkflowNet.Tests.csproj",
-      "packagesPath": "C:\\Users\\gil\\.nuget\\packages\\",
-      "outputPath": "D:\\VibeWorkflow\\tests\\VibeWorkflow.WorkflowNet.Tests\\obj\\",
+      "projectPath": "C:\\Semperis\\vibeworkflow\\tests\\VibeWorkflow.WorkflowNet.Tests\\VibeWorkflow.WorkflowNet.Tests.csproj",
+      "packagesPath": "C:\\Users\\GilKirkpatrick\\.nuget\\packages\\",
+      "outputPath": "C:\\Semperis\\vibeworkflow\\tests\\VibeWorkflow.WorkflowNet.Tests\\obj\\",
       "projectStyle": "PackageReference",
       "fallbackFolders": [
-        "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages",
         "C:\\Program Files\\dotnet\\sdk\\NuGetFallbackFolder"
       ],
       "configFilePaths": [
-        "C:\\Users\\gil\\AppData\\Roaming\\NuGet\\NuGet.Config",
+        "C:\\Users\\GilKirkpatrick\\AppData\\Roaming\\NuGet\\NuGet.Config",
         "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
         "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
       ],
@@ -1020,8 +1018,8 @@
         "net10.0": {
           "targetAlias": "net10.0",
           "projectReferences": {
-            "D:\\VibeWorkflow\\src\\VibeWorkflow.WorkflowNet\\VibeWorkflow.WorkflowNet.csproj": {
-              "projectPath": "D:\\VibeWorkflow\\src\\VibeWorkflow.WorkflowNet\\VibeWorkflow.WorkflowNet.csproj"
+            "C:\\Semperis\\vibeworkflow\\src\\VibeWorkflow.WorkflowNet\\VibeWorkflow.WorkflowNet.csproj": {
+              "projectPath": "C:\\Semperis\\vibeworkflow\\src\\VibeWorkflow.WorkflowNet\\VibeWorkflow.WorkflowNet.csproj"
             }
           }
         }
@@ -1036,7 +1034,7 @@
         "auditLevel": "low",
         "auditMode": "all"
       },
-      "SdkAnalysisLevel": "10.0.100"
+      "SdkAnalysisLevel": "10.0.200"
     },
     "frameworks": {
       "net10.0": {
@@ -1079,7 +1077,7 @@
             "privateAssets": "all"
           }
         },
-        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.103/PortableRuntimeIdentifierGraph.json",
+        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.201/PortableRuntimeIdentifierGraph.json",
         "packagesToPrune": {
           "Microsoft.CSharp": "(,4.7.32767]",
           "Microsoft.VisualBasic": "(,10.4.32767]",

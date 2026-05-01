@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("VibeWorkflow.PetriNet.Tests")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+b2faa69e2cdade08b1c098a7e1829868848a1eaf")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+26a8d7da7fddb727221f914dcaf2d501f901d686")]
 [assembly: System.Reflection.AssemblyProductAttribute("VibeWorkflow.PetriNet.Tests")]
 [assembly: System.Reflection.AssemblyTitleAttribute("VibeWorkflow.PetriNet.Tests")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

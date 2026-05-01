@@ -200,6 +200,22 @@ public class ActivityWorkflowBuilder
     }
 
     /// <summary>
+    /// Iterate - while loop with condition-driven body execution
+    /// Alternative to Repeat with simpler structure
+    /// </summary>
+    public ActivityWorkflowBuilder Iterate(string iterateId, Action<IterateBuilder> configure)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var iterateBuilder = new IterateBuilder(this, _currentOutput, iterateId);
+        configure(iterateBuilder);
+        _currentOutput = iterateBuilder.Exit();
+
+        return this;
+    }
+
+    /// <summary>
     /// End the workflow with a sink place
     /// Optional: sink place is created automatically by Build() if needed
     /// </summary>
@@ -562,6 +578,14 @@ public class BranchBuilder
     public BranchBuilder Repeat(string repeatId, Action<RepeatBuilder> configure)
     {
         return WithBranchContext(() => _parent.Repeat(repeatId, configure));
+    }
+
+    /// <summary>
+    /// Add an iterate loop within this branch
+    /// </summary>
+    public BranchBuilder Iterate(string iterateId, Action<IterateBuilder> configure)
+    {
+        return WithBranchContext(() => _parent.Iterate(iterateId, configure));
     }
 
     private BranchBuilder WithBranchContext(Action action)
