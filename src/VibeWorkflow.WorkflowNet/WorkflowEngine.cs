@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using VibeWorkflow.PetriNet;
 
@@ -71,7 +72,12 @@ public class WorkflowEngine
             throw new InvalidOperationException("Provided net is not a valid workflow net");
 
         var id = instanceId ?? Guid.NewGuid().ToString();
-        var instance = new WorkflowInstance(id, workflow)
+
+        // Runtime state must be instance-owned. Clone the workflow graph so token marking
+        // mutations cannot affect the shared workflow definition or other instances.
+        var runtimeWorkflow = CloneWorkflowForInstance(workflow);
+
+        var instance = new WorkflowInstance(id, runtimeWorkflow)
         {
             Status = WorkflowInstanceStatus.Pending
         };
@@ -86,7 +92,7 @@ public class WorkflowEngine
         }
 
         // Put initial token in source place
-        var sourcePlace = workflow.SourcePlace;
+        var sourcePlace = runtimeWorkflow.SourcePlace;
         if (sourcePlace != null)
         {
             var token = new PetriNet.Token();
@@ -129,9 +135,11 @@ public class WorkflowEngine
         var enabledTransitions = instance.Workflow.GetEnabledTransitions().ToList();
         if (!enabledTransitions.Any())
         {
-            instance.Status = WorkflowInstanceStatus.Completed;
-            instance.CompletedAt = DateTime.UtcNow;
-            instance.Log("No enabled transitions, workflow ended");
+            instance.Status = WorkflowInstanceStatus.Failed;
+            var deadlock = new InvalidOperationException(
+                "No enabled transitions and workflow is not complete (deadlock)");
+            instance.Error = deadlock;
+            instance.Log($"ERROR: {deadlock.Message}");
             return false;
         }
 
@@ -371,11 +379,61 @@ public class WorkflowEngine
         {
             foreach (var key in token.Data.Keys)
             {
-                merged.SetValue(key, token.Data.GetValue<object>(key));
+                var incoming = token.Data.GetValue<object>(key);
+                if (!merged.TryGetValue<object>(key, out var existing))
+                {
+                    merged.SetValue(key, incoming);
+                    continue;
+                }
+
+                merged.SetValue(key, ResolveMergeConflict(existing, incoming));
             }
         }
 
         return merged;
+    }
+
+    private static object ResolveMergeConflict(object existing, object incoming)
+    {
+        if (Equals(existing, incoming))
+        {
+            return existing;
+        }
+
+        // Prefer non-default values when merging parallel branch tokens.
+        // This preserves branch updates when the other branch carries unchanged defaults.
+        var existingIsDefault = IsDefaultValue(existing);
+        var incomingIsDefault = IsDefaultValue(incoming);
+
+        if (existingIsDefault && !incomingIsDefault)
+        {
+            return incoming;
+        }
+
+        if (!existingIsDefault && incomingIsDefault)
+        {
+            return existing;
+        }
+
+        // Fall back to incoming value when both are non-default and differ.
+        return incoming;
+    }
+
+    private static bool IsDefaultValue(object value)
+    {
+        if (value == null)
+        {
+            return true;
+        }
+
+        var type = value.GetType();
+        if (!type.IsValueType)
+        {
+            return false;
+        }
+
+        var defaultValue = Activator.CreateInstance(type);
+        return Equals(value, defaultValue);
     }
 
     private static Dictionary<string, object> ToDictionary(TokenData tokenData)
@@ -387,6 +445,139 @@ public class WorkflowEngine
         }
 
         return dict;
+    }
+
+    private static WorkflowNet CloneWorkflowForInstance(WorkflowNet source)
+    {
+        var clone = new WorkflowNet
+        {
+            Id = source.Id,
+            Name = source.Name
+        };
+
+        var nodeMap = new Dictionary<Node, Node>();
+
+        foreach (var place in source.Places)
+        {
+            Place clonedPlace = place switch
+            {
+                SourcePlace => clone.AddPlace<SourcePlace>(place.Id),
+                SinkPlace => clone.AddPlace<SinkPlace>(place.Id),
+                ImplicitPlace => clone.AddPlace<ImplicitPlace>(place.Id),
+                _ => clone.AddPlace<NormalPlace>(place.Id)
+            };
+
+            clonedPlace.Name = place.Name;
+            clonedPlace.Capacity = place.Capacity;
+
+            if (place is ImplicitPlace sourceImplicit && clonedPlace is ImplicitPlace targetImplicit)
+            {
+                targetImplicit.PatternContext = sourceImplicit.PatternContext;
+            }
+
+            nodeMap[place] = clonedPlace;
+        }
+
+        foreach (var transition in source.Transitions)
+        {
+            Transition clonedTransition = transition switch
+            {
+                AutomaticTransition => clone.AddTransition<AutomaticTransition>(transition.Id),
+                ManualTransition => clone.AddTransition<ManualTransition>(transition.Id),
+                TimedTransition => clone.AddTransition<TimedTransition>(transition.Id),
+                MessageTransition => clone.AddTransition<MessageTransition>(transition.Id),
+                SubWorkflowTransition => clone.AddTransition<SubWorkflowTransition>(transition.Id),
+                _ => clone.AddTransition<AutomaticTransition>(transition.Id)
+            };
+
+            clonedTransition.Name = transition.Name;
+            clonedTransition.Timeout = transition.Timeout;
+
+            if (transition is AutomaticTransition sourceAuto && clonedTransition is AutomaticTransition targetAuto)
+            {
+                targetAuto.AutoExecute = sourceAuto.AutoExecute;
+            }
+            else if (transition is ManualTransition sourceManual && clonedTransition is ManualTransition targetManual)
+            {
+                targetManual.RequiredRole = sourceManual.RequiredRole;
+            }
+            else if (transition is TimedTransition sourceTimed && clonedTransition is TimedTransition targetTimed)
+            {
+                targetTimed.Delay = sourceTimed.Delay;
+                targetTimed.ScheduledTime = sourceTimed.ScheduledTime;
+            }
+            else if (transition is MessageTransition sourceMessage && clonedTransition is MessageTransition targetMessage)
+            {
+                targetMessage.MessageType = sourceMessage.MessageType;
+                targetMessage.CorrelationKey = sourceMessage.CorrelationKey;
+            }
+            else if (transition is SubWorkflowTransition sourceSub && clonedTransition is SubWorkflowTransition targetSub)
+            {
+                targetSub.SubWorkflowId = sourceSub.SubWorkflowId;
+                targetSub.WaitForCompletion = sourceSub.WaitForCompletion;
+            }
+
+            nodeMap[transition] = clonedTransition;
+        }
+
+        foreach (var arc in source.Arcs)
+        {
+            var clonedSource = nodeMap[arc.Source];
+            var clonedTarget = nodeMap[arc.Target];
+
+            Arc clonedArc = arc switch
+            {
+                InhibitorArc => clone.AddArc<InhibitorArc>(clonedSource, clonedTarget, arc.Weight),
+                ResetArc => clone.AddArc<ResetArc>(clonedSource, clonedTarget, arc.Weight),
+                ReadArc => clone.AddArc<ReadArc>(clonedSource, clonedTarget, arc.Weight),
+                _ => clone.AddArc<NormalArc>(clonedSource, clonedTarget, arc.Weight)
+            };
+
+            clonedArc.Condition = arc.Condition;
+            clonedArc.Guard = arc.Guard;
+
+            if (arc is InhibitorArc sourceInhibitor && clonedArc is InhibitorArc targetInhibitor)
+            {
+                targetInhibitor.InhibitorThreshold = sourceInhibitor.InhibitorThreshold;
+            }
+            else if (arc is ResetArc sourceReset && clonedArc is ResetArc targetReset)
+            {
+                targetReset.PreserveTokenData = sourceReset.PreserveTokenData;
+            }
+            else if (arc is ReadArc sourceRead && clonedArc is ReadArc targetRead)
+            {
+                targetRead.CreateCopy = sourceRead.CreateCopy;
+            }
+        }
+
+        foreach (var transition in source.Transitions)
+        {
+            var activity = source.GetTransitionActivity(transition.Id);
+            if (activity == null)
+            {
+                continue;
+            }
+
+            var activityClone = CloneActivity(activity);
+            clone.RegisterTransitionActivity(transition.Id, activityClone);
+        }
+
+        return clone;
+    }
+
+    private static Activity CloneActivity(Activity source)
+    {
+        var memberwiseClone = typeof(object)
+            .GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Unable to access MemberwiseClone for activity cloning");
+
+        var clone = (Activity)(memberwiseClone.Invoke(source, null)
+            ?? throw new InvalidOperationException($"Unable to clone activity instance of type {source.GetType().Name}"));
+
+        // Clear runtime-injected fields on the clone. They are set during execution.
+        clone.Context = null;
+        clone.IncomingToken = null;
+        return clone;
     }
 }
 

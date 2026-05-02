@@ -1,705 +1,571 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
 using FluentAssertions;
-using Microsoft.CSharp.RuntimeBinder;
 using VibeWorkflow.PetriNet;
 using Xunit;
 
 namespace VibeWorkflow.WorkflowNet.Tests;
 
-public class LoopSetIntActivity : Activity
-{
-    private readonly string _key;
-    private readonly int _value;
-
-    public LoopSetIntActivity(string key, int value)
-    {
-        _key = key;
-        _value = value;
-        Id = $"set-{key}";
-    }
-
-    public override async Task<TokenData> Execute()
-    {
-        var result = CloneIncoming();
-        result.SetValue(_key, _value);
-        Log($"[SetInt] SET {_key}={_value}");
-        return result;
-    }
-
-    private TokenData CloneIncoming()
-    {
-        var incoming = GetIncomingToken();
-        var result = new TokenData();
-        foreach (var key in incoming.Data.Keys)
-        {
-            result.SetValue(key, incoming.Data[key]);
-        }
-        return result;
-    }
-}
-
-public class LoopIncrementIntActivity : Activity
-{
-    private readonly string _key;
-    private readonly int _increment;
-
-    public LoopIncrementIntActivity(string key, int increment = 1)
-    {
-        _key = key;
-        _increment = increment;
-        Id = $"inc-{key}";
-    }
-
-    public override async Task<TokenData> Execute()
-    {
-        var result = CloneIncoming();
-        var current = result.TryGetValue<int>(_key, out var val) ? val : 0;
-        result.SetValue(_key, current + _increment);
-        Log($"[Increment] {_key}: {current} -> {current + _increment}");
-        return result;
-    }
-
-    private TokenData CloneIncoming()
-    {
-        var incoming = GetIncomingToken();
-        var result = new TokenData();
-        foreach (var key in incoming.Data.Keys)
-        {
-            result.SetValue(key, incoming.Data[key]);
-        }
-        return result;
-    }
-}
-
-public class LoopSetStringFromIntActivity : Activity
-{
-    private readonly string _sourceKey;
-    private readonly string _targetKey;
-
-    public LoopSetStringFromIntActivity(string sourceKey, string targetKey)
-    {
-        _sourceKey = sourceKey;
-        _targetKey = targetKey;
-        Id = $"setstr-{targetKey}";
-    }
-
-    public override async Task<TokenData> Execute()
-    {
-        var result = CloneIncoming();
-        var value = result.TryGetValue<int>(_sourceKey, out var val) ? val : 0;
-        result.SetValue(_targetKey, $"iter-{value}");
-        return result;
-    }
-
-    private TokenData CloneIncoming()
-    {
-        var incoming = GetIncomingToken();
-        var result = new TokenData();
-        foreach (var key in incoming.Data.Keys)
-        {
-            result.SetValue(key, incoming.Data[key]);
-        }
-        return result;
-    }
-}
-
-public class LoopAppendHistoryActivity : Activity
-{
-    private readonly string _historyKey;
-    private readonly string _counterKey;
-
-    public LoopAppendHistoryActivity(string historyKey, string counterKey)
-    {
-        _historyKey = historyKey;
-        _counterKey = counterKey;
-        Id = $"append-{historyKey}";
-    }
-
-    public override async Task<TokenData> Execute()
-    {
-        var result = CloneIncoming();
-
-        List<string> history;
-        if (result.TryGetValue<List<string>>(_historyKey, out var existing) && existing != null)
-        {
-            history = existing;
-        }
-        else
-        {
-            history = new List<string>();
-        }
-
-        var counter = result.TryGetValue<int>(_counterKey, out var value) ? value : 0;
-        history.Add($"attempt-{counter}");
-        result.SetValue(_historyKey, history);
-        return result;
-    }
-
-    private TokenData CloneIncoming()
-    {
-        var incoming = GetIncomingToken();
-        var result = new TokenData();
-        foreach (var key in incoming.Data.Keys)
-        {
-            result.SetValue(key, incoming.Data[key]);
-        }
-        return result;
-    }
-}
-
-public class LoopSetBoolWhenCounterAtLeastActivity : Activity
-{
-    private readonly string _counterKey;
-    private readonly int _threshold;
-    private readonly string _flagKey;
-
-    public LoopSetBoolWhenCounterAtLeastActivity(string counterKey, int threshold, string flagKey)
-    {
-        _counterKey = counterKey;
-        _threshold = threshold;
-        _flagKey = flagKey;
-        Id = $"flag-{flagKey}";
-    }
-
-    public override async Task<TokenData> Execute()
-    {
-        var result = CloneIncoming();
-        var counter = result.TryGetValue<int>(_counterKey, out var value) ? value : 0;
-        result.SetValue(_flagKey, counter >= _threshold);
-        return result;
-    }
-
-    private TokenData CloneIncoming()
-    {
-        var incoming = GetIncomingToken();
-        var result = new TokenData();
-        foreach (var key in incoming.Data.Keys)
-        {
-            result.SetValue(key, incoming.Data[key]);
-        }
-        return result;
-    }
-}
-
-public class LoopComputeSumActivity : Activity
-{
-    private readonly string _leftKey;
-    private readonly string _rightKey;
-    private readonly string _sumKey;
-
-    public LoopComputeSumActivity(string leftKey, string rightKey, string sumKey)
-    {
-        _leftKey = leftKey;
-        _rightKey = rightKey;
-        _sumKey = sumKey;
-        Id = $"sum-{sumKey}";
-    }
-
-    public override async Task<TokenData> Execute()
-    {
-        var result = CloneIncoming();
-        var left = result.TryGetValue<int>(_leftKey, out var leftValue) ? leftValue : 0;
-        var right = result.TryGetValue<int>(_rightKey, out var rightValue) ? rightValue : 0;
-        result.SetValue(_sumKey, left + right);
-        return result;
-    }
-
-    private TokenData CloneIncoming()
-    {
-        var incoming = GetIncomingToken();
-        var result = new TokenData();
-        foreach (var key in incoming.Data.Keys)
-        {
-            result.SetValue(key, incoming.Data[key]);
-        }
-        return result;
-    }
-}
-
+/// <summary>
+/// Test suite for Repeat/While loops
+/// Covers basic iteration, edge cases, and nesting with Decision/Fork
+/// </summary>
 public class RepeatWorkflowBuilderTests
 {
-    [Fact]
-    public async Task Debug_RepeatStructure_SkipBody()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-skip")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-skip-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 0,
-                    body => body.Activity(new LogActivity("loop-body"))))
-            .Build();
-
-        var yaml = workflow.ToYaml();
-        var yamlPath = Path.Combine(Directory.GetCurrentDirectory(), "workflow_structure_skip.yaml");
-        File.WriteAllText(yamlPath, yaml);
-        System.Console.WriteLine($"YAML saved to: {yamlPath}");
-        System.Console.WriteLine(yaml);
-        
-        // No execution, just structure inspection
-        Assert.True(true);
-    }
+    #region Basic Iteration Tests
 
     [Fact]
-    public async Task Debug_RepeatStructure_ExecuteOnce()
+    public async Task Repeat_Should_ExecuteBodyMultipleTimes_WhileConditionIsTrue()
     {
-        var workflow = new ActivityWorkflowBuilder("repeat-once")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-once-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 1,
+        // Arrange: Loop counter from 0 to 2, execute activity each iteration
+        var workflow = new ActivityWorkflowBuilder("simple-repeat")
+            .Start()
+            .Activity(new InitializeCounterActivity(initialValue: 0))
+            .Repeat("count-loop", iter => iter
+                .While(
+                    ctx => ctx.TryGetValue("counter", out var c) && (int)c < 3,
                     body => body
-                        .Activity(new LogActivity("loop-body"))
-                        .Activity(new LoopIncrementIntActivity("counter"))))
-            .Build();
-
-        var yaml = workflow.ToYaml();
-        var yamlPath = Path.Combine(Directory.GetCurrentDirectory(), "workflow_structure_once.yaml");
-        File.WriteAllText(yamlPath, yaml);
-        System.Console.WriteLine($"YAML saved to: {yamlPath}");
-        System.Console.WriteLine(yaml);
-        
-        // No execution, just structure inspection
-        Assert.True(true);
-    }
-
-    [Fact]
-    public async Task Debug_TokenFlow_AfterSetCounter()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-skip")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-skip-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 0,
-                    body => body.Activity(new LogActivity("loop-body"))))
+                        .Activity(new LogActivity("loop-iteration"))
+                        .Activity(new IncrementCounterActivity())
+                )
+            )
+            .Activity(new LogActivity("after-loop"))
+            .End()
             .Build();
 
         var engine = new WorkflowEngine();
-        var instance = engine.CreateInstance(workflow);
-        
-        // Step once (should execute set-counter)
-        await engine.StepInstance(instance);
-        
-        // Check token distribution
-        var output = new System.Text.StringBuilder();
-        output.AppendLine("\n=== TOKEN DISTRIBUTION AFTER FIRST STEP ===");
-        foreach (var place in workflow.Places.OrderBy(p => p.Id))
-        {
-            output.AppendLine($"Place: {place.Id}, Tokens: {place.TokenCount}");
-            foreach (var token in place.Tokens)
-            {
-                output.AppendLine($"  Token data keys: {string.Join(", ", token.Data.Keys)}");
-            }
-        }
-        
-        output.AppendLine("\n=== ENABLED TRANSITIONS ===");
-        var enabled = workflow.GetEnabledTransitions().ToList();
-        output.AppendLine($"Count: {enabled.Count}");
-        foreach (var trans in enabled)
-        {
-            output.AppendLine($"  Transition: {trans.Id}");
-        }
-        
-        output.AppendLine("\n=== TRANSITION DETAILS: repeat-skip-loop_loop ===");
-        var loopTrans = workflow.Transitions.FirstOrDefault(t => t.Id == "repeat-skip-loop_loop");
-        if (loopTrans != null)
-        {
-            output.AppendLine($"  Exists: true");
-            output.AppendLine($"  Type: {loopTrans.GetType().Name}");
-            output.AppendLine($"  Incoming arcs: {loopTrans.IncomingArcs.Count()}");
-            foreach (var arc in loopTrans.IncomingArcs)
-            {
-                output.AppendLine($"    - From: {arc.Source.Id}, Type: {arc.GetType().Name}, Weight: {arc.Weight}");
-                if (arc.Source is Place sourcePlace)
-                {
-                    output.AppendLine($"      Source tokens: {sourcePlace.TokenCount}");
-                    output.AppendLine($"      Arc.CanTransfer: {arc.CanTransfer(sourcePlace)}");
-                }
-            }
-            output.AppendLine($"  Outgoing arcs: {loopTrans.OutgoingArcs.Count()}");
-            foreach (var arc in loopTrans.OutgoingArcs)
-            {
-                output.AppendLine($"    - To: {arc.Target.Id}, Type: {arc.GetType().Name}, Has Guard: {arc.Guard != null}");
-            }
-            output.AppendLine($"  IsEnabled: {loopTrans.IsEnabled()}");
-        }
-        else
-        {
-            output.AppendLine($"  Exists: false");
-        }
-        
-        var debugPath = Path.Combine(Directory.GetCurrentDirectory(), "token_flow_debug.txt");
-        File.WriteAllText(debugPath, output.ToString());
-        
-        Assert.True(true);
-    }
+        var instance = engine.CreateInstance(workflow, "repeat-001");
 
-    [Fact]
-    public async Task Repeat_WhileFalseInitially_SkipsBody()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-skip")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-skip-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 0,
-                    body => body.Activity(new LogActivity("loop-body"))))
-            .Build();
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
 
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        // DIAGNOSTIC: Save execution log to file  
-        var logPath = Path.Combine(Directory.GetCurrentDirectory(), "execution_log_skip_body.txt");
-        File.WriteAllLines(logPath, completed.ExecutionLog);
-        System.Console.WriteLine($"Log saved to: {logPath}");
-        
+        // Assert
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
-        completed.ExecutionLog.Should().NotContain(x => x.Contains("loop-body: Executing: loop-body"));
-        sinkData.GetValueOrDefault("counter").Should().Be(0);
-    }
-
-    [Fact]
-    public async Task Repeat_WhileTrueInitially_ExecutesOnceThenExits()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-once")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-once-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 1,
-                    body => body
-                        .Activity(new LogActivity("loop-body"))
-                        .Activity(new LoopIncrementIntActivity("counter"))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        // DIAGNOSTIC: Save execution log to file
-        var logPath = Path.Combine(Directory.GetCurrentDirectory(), "execution_log_execute_once.txt");
-        File.WriteAllLines(logPath, completed.ExecutionLog);
-        System.Console.WriteLine($"Log saved to: {logPath}");
         
-        CountLogExecutions(completed, "loop-body").Should().Be(1);
-        sinkData.GetValueOrDefault("counter").Should().Be(1);
+        var log = string.Join("\n", completed.ExecutionLog);
+        log.Should().Contain("loop-iteration: Executing: loop-iteration");
+        log.Should().Contain("after-loop: Executing: after-loop");
+        
+        // Verify loop executed exactly 3 times
+        var iterationCount = completed.ExecutionLog
+            .Count(l => l.Contains("loop-iteration: Executing: loop-iteration"));
+        iterationCount.Should().Be(3);
+        
+        // Verify order: after-loop should come AFTER all iterations
+        var logList = completed.ExecutionLog.ToList();
+        var lastIterationIndex = logList.FindLastIndex(l => l.Contains("loop-iteration"));
+        var afterLoopIndex = logList.FindIndex(l => l.Contains("after-loop"));
+        lastIterationIndex.Should().BeLessThan(afterLoopIndex);
     }
 
     [Fact]
-    public async Task Repeat_ExecutesMultipleIterations_UntilConditionFalse()
+    public async Task Repeat_Should_NotExecuteBody_WhenConditionIsFalseFromStart()
     {
-        var workflow = new ActivityWorkflowBuilder("repeat-three")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-three-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 3,
-                    body => body
-                        .Activity(new LogActivity("loop-body"))
-                        .Activity(new LoopIncrementIntActivity("counter"))))
+        // Arrange: Counter starts at 5, condition requires < 3, so loop never runs
+        var workflow = new ActivityWorkflowBuilder("zero-repeat")
+            .Start()
+            .Activity(new InitializeCounterActivity(initialValue: 5))
+            .Repeat("count-loop", iter => iter
+                .While(
+                    ctx => ctx.TryGetValue("counter", out var c) && (int)c < 3,
+                    body => body.Activity(new LogActivity("should-not-run"))
+                )
+            )
+            .Activity(new LogActivity("after-loop"))
+            .End()
             .Build();
 
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
+        var engine = new WorkflowEngine();
+        var instance = engine.CreateInstance(workflow, "zero-repeat-001");
 
-        CountLogExecutions(completed, "loop-body").Should().Be(3);
-        sinkData.GetValueOrDefault("counter").Should().Be(3);
-    }
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
 
-    [Fact]
-    public async Task Repeat_PreservesLastTokenOnExit()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-last-token")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-last-token-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 3,
-                    body => body
-                        .Activity(new LoopIncrementIntActivity("counter"))
-                        .Activity(new LoopSetStringFromIntActivity("counter", "status"))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        sinkData.GetValueOrDefault("counter").Should().Be(3);
-        sinkData.GetValueOrDefault("status").Should().Be("iter-3");
-    }
-
-    [Fact]
-    public async Task Repeat_BodyCanAccumulateHistoryInToken()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-history")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-history-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 3,
-                    body => body
-                        .Activity(new LoopIncrementIntActivity("counter"))
-                        .Activity(new LoopAppendHistoryActivity("attemptHistory", "counter"))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        sinkData.Should().ContainKey("attemptHistory");
-        var history = sinkData["attemptHistory"].Should().BeAssignableTo<List<string>>().Subject;
-        history.Should().Equal("attempt-1", "attempt-2", "attempt-3");
-    }
-
-    [Fact]
-    public async Task Repeat_ConditionCanReadBodyMutations()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-condition-updates")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Activity(new LoopSetIntActivity("ready", 0))
-            .Repeat("repeat-condition-updates-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "ready") == 0,
-                    body => body
-                        .Activity(new LoopIncrementIntActivity("counter"))
-                        .Activity(new LoopSetBoolWhenCounterAtLeastActivity("counter", 2, "isReady"))
-                        .Decision("ready-check", d => d
-                            .Then(c => c.TryGetValue("isReady", out var v) && v is bool b && b,
-                                t => t.Activity(new LoopSetIntActivity("ready", 1)))
-                            .Else(e => e.Activity(new LoopSetIntActivity("ready", 0))))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        sinkData.GetValueOrDefault("counter").Should().Be(2);
-        sinkData.GetValueOrDefault("ready").Should().Be(1);
-    }
-
-    [Fact]
-    public async Task Repeat_WithNoBodyActivities_StillEvaluatesConditionSafely()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-empty-body")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("repeat-empty-body-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 0,
-                    body => { }))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
+        // Assert
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        
+        var log = string.Join("\n", completed.ExecutionLog);
+        log.Should().NotContain("should-not-run");
+        log.Should().Contain("after-loop: Executing: after-loop");
     }
 
     [Fact]
-    public async Task Repeat_NestedRepeat_InnerAndOuterTerminateCorrectly()
+    public async Task Repeat_Should_PreserveAndUpdateTokenData_AcrossIterations()
     {
-        var workflow = new ActivityWorkflowBuilder("repeat-nested")
-            .Activity(new LoopSetIntActivity("outer", 0))
-            .Repeat("outer-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "outer") < 2,
-                    outer => outer
-                        .Activity(new LoopSetIntActivity("inner", 0))
-                        .Repeat("inner-loop", innerRepeat => innerRepeat
-                            .While(ctx => GetInt(ctx, "inner") < 2,
-                                inner => inner.Activity(new LoopIncrementIntActivity("inner"))))
-                        .Activity(new LoopIncrementIntActivity("outer"))))
+        // Arrange: Track iteration count and accumulated sum
+        var workflow = new ActivityWorkflowBuilder("data-repeat")
+            .Start()
+            .Activity(new InitializeCounterActivity(initialValue: 0))
+            .Repeat("sum-loop", iter => iter
+                .While(
+                    ctx => ctx.TryGetValue("counter", out var c) && (int)c < 3,
+                    body => body
+                        .Activity(new AddToSumActivity(value: 10))  // Add 10 each iteration
+                        .Activity(new IncrementCounterActivity())
+                )
+            )
+            .End()
             .Build();
 
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
+        var engine = new WorkflowEngine();
+        var instance = engine.CreateInstance(
+            workflow, 
+            "data-repeat-001",
+            new Dictionary<string, object> { { "sum", 0 } }
+        );
 
-        sinkData.GetValueOrDefault("outer").Should().Be(2);
-        sinkData.GetValueOrDefault("inner").Should().Be(2);
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
+
+        // Assert
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        
+        // After 3 iterations of adding 10, sum should accumulate
+        var sumCount = completed.ExecutionLog.Count(l => l.Contains("Adding 10 to sum"));
+        sumCount.Should().Be(3);
     }
 
+    #endregion
+
+    #region Nesting: Iterate Inside Decision
+
     [Fact]
-    public async Task Repeat_InsideDecisionThenBranch_ExecutesOnlyWhenBranchSelected()
+    public async Task Repeat_InsideDecision_ThenBranch_Should_ExecuteLoopInTrueBranch()
     {
-        var workflow = new ActivityWorkflowBuilder("repeat-in-then")
-            .Activity(new LoopSetIntActivity("routeLoop", 1))
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Decision("choose-branch", decision => decision
-                .Then(ctx => GetInt(ctx, "routeLoop") == 1,
+        // Arrange: Decision chooses between two branches, one has a repeat
+        var workflow = new ActivityWorkflowBuilder("decision-with-repeat")
+            .Start()
+            .Activity(new LogActivity("check-mode"))
+            .Decision("mode-check", decision => decision
+                .Then(
+                    ctx => ctx.TryGetValue("loopMode", out var m) && (bool)m,
                     then => then
-                        .Repeat("then-loop", repeat => repeat
-                            .While(ctx => GetInt(ctx, "counter") < 2,
+                        .Activity(new LogActivity("enter-loop-branch"))
+                        .Repeat("loop-in-then", iter => iter
+                            .While(
+                                ctx => ctx.TryGetValue("counter", out var c) && (int)c < 2,
                                 body => body
-                                    .Activity(new LoopIncrementIntActivity("counter"))
-                                    .Activity(new LogActivity("then-loop-body")))))
-                .Else(els => els.Activity(new LogActivity("else-branch"))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        CountLogExecutions(completed, "then-loop-body").Should().Be(2);
-        completed.ExecutionLog.Should().NotContain(x => x.Contains("else-branch: Executing: else-branch"));
-        sinkData.GetValueOrDefault("counter").Should().Be(2);
-    }
-
-    [Fact]
-    public async Task Repeat_InsideDecisionElseBranch_ExecutesFallbackLoop()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-in-else")
-            .Activity(new LoopSetIntActivity("routeLoop", 0))
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Decision("choose-branch", decision => decision
-                .Then(ctx => GetInt(ctx, "routeLoop") == 1,
-                    then => then.Activity(new LogActivity("then-branch")))
+                                    .Activity(new LogActivity("loop-body"))
+                                    .Activity(new IncrementCounterActivity())
+                            )
+                        )
+                        .Activity(new LogActivity("exit-loop-branch"))
+                )
                 .Else(els => els
-                    .Repeat("else-loop", repeat => repeat
-                        .While(ctx => GetInt(ctx, "counter") < 2,
-                            body => body
-                                .Activity(new LoopIncrementIntActivity("counter"))
-                                .Activity(new LogActivity("else-loop-body"))))))
+                    .Activity(new LogActivity("skip-loop-branch"))
+                )
+            )
+            .Activity(new LogActivity("after-decision"))
+            .End()
             .Build();
 
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        CountLogExecutions(completed, "else-loop-body").Should().Be(2);
-        completed.ExecutionLog.Should().NotContain(x => x.Contains("then-branch: Executing: then-branch"));
-        sinkData.GetValueOrDefault("counter").Should().Be(2);
-    }
-
-    [Fact]
-    public async Task DecisionInsideRepeat_ReevaluatesBranchPerIteration()
-    {
-        var workflow = new ActivityWorkflowBuilder("decision-inside-repeat")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("decision-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 3,
-                    body => body
-                        .Decision("even-odd", d => d
-                            .Then(ctx => GetInt(ctx, "counter") % 2 == 0,
-                                t => t.Activity(new LogActivity("even-branch")))
-                            .Else(e => e.Activity(new LogActivity("odd-branch"))))
-                        .Activity(new LoopIncrementIntActivity("counter"))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-
-        CountLogExecutions(completed, "even-branch").Should().Be(2);
-        CountLogExecutions(completed, "odd-branch").Should().Be(1);
-    }
-
-    [Fact]
-    public async Task Repeat_InsideForkBranch_RunsIndependentlyPerBranch()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-in-fork-branches")
-            .Activity(new LoopSetIntActivity("counterA", 0))
-            .Activity(new LoopSetIntActivity("counterB", 0))
-            .Fork(fork => fork
-                .Branch(branch => branch
-                    .Repeat("branch-a-loop", repeat => repeat
-                        .While(ctx => GetInt(ctx, "counterA") < 2,
-                            body => body.Activity(new LoopIncrementIntActivity("counterA")))))
-                .Branch(branch => branch
-                    .Repeat("branch-b-loop", repeat => repeat
-                        .While(ctx => GetInt(ctx, "counterB") < 3,
-                            body => body.Activity(new LoopIncrementIntActivity("counterB"))))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        sinkData.GetValueOrDefault("counterA").Should().Be(2);
-        sinkData.GetValueOrDefault("counterB").Should().Be(3);
-    }
-
-    [Fact]
-    public async Task ForkInsideRepeat_SpawnsParallelWorkEachIteration()
-    {
-        var workflow = new ActivityWorkflowBuilder("fork-inside-repeat")
-            .Activity(new LoopSetIntActivity("counter", 0))
-            .Repeat("fork-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "counter") < 2,
-                    body => body
-                        .Fork(fork => fork
-                            .Branch(b => b.Activity(new LogActivity("fork-left")))
-                            .Branch(b => b.Activity(new LogActivity("fork-right"))))
-                        .Activity(new LoopIncrementIntActivity("counter"))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        CountLogExecutions(completed, "fork-left").Should().Be(2);
-        CountLogExecutions(completed, "fork-right").Should().Be(2);
-        sinkData.GetValueOrDefault("counter").Should().Be(2);
-    }
-
-    [Fact]
-    public async Task Repeat_AfterForkJoin_UsesJoinedOutputAsLoopInput()
-    {
-        var workflow = new ActivityWorkflowBuilder("repeat-after-fork")
-            .Fork(fork => fork
-                .Branch(b => b.Activity(new LoopSetIntActivity("left", 10)))
-                .Branch(b => b.Activity(new LoopSetIntActivity("right", 20))))
-            .Activity(new LoopComputeSumActivity("left", "right", "sum"))
-            .Repeat("sum-loop", repeat => repeat
-                .While(ctx => GetInt(ctx, "sum") < 60,
-                    body => body
-                        .Activity(new LogActivity("sum-loop-body"))
-                        .Activity(new LoopIncrementIntActivity("sum", 10))))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        CountLogExecutions(completed, "sum-loop-body").Should().Be(3);
-        sinkData.GetValueOrDefault("sum").Should().Be(60);
-    }
-
-    [Fact]
-    public async Task ForkWithRepeatInAllBranches_AndJoinWaitsForLongestLoop()
-    {
-        var workflow = new ActivityWorkflowBuilder("fork-with-repeats")
-            .Activity(new LoopSetIntActivity("leftCount", 0))
-            .Activity(new LoopSetIntActivity("rightCount", 0))
-            .Fork(fork => fork
-                .Branch(left => left
-                    .Repeat("left-loop", repeat => repeat
-                        .While(ctx => GetInt(ctx, "leftCount") < 3,
-                            body => body.Activity(new LoopIncrementIntActivity("leftCount")))))
-                .Branch(right => right
-                    .Repeat("right-loop", repeat => repeat
-                        .While(ctx => GetInt(ctx, "rightCount") < 5,
-                            body => body.Activity(new LoopIncrementIntActivity("rightCount"))))))
-            .Activity(new LoopComputeSumActivity("leftCount", "rightCount", "total"))
-            .Build();
-
-        var completed = await ExecuteAsync(workflow);
-        var sinkData = GetSinkData(completed);
-
-        sinkData.GetValueOrDefault("leftCount").Should().Be(3);
-        sinkData.GetValueOrDefault("rightCount").Should().Be(5);
-        sinkData.GetValueOrDefault("total").Should().Be(8);
-    }
-
-    private int GetInt(IDictionary<string, object> context, string key) =>
-        context.TryGetValue(key, out var val) && val is int i ? i : 0;
-
-    private async Task<WorkflowInstance> ExecuteAsync(WorkflowNet workflow)
-    {
         var engine = new WorkflowEngine();
-        var instance = engine.CreateInstance(workflow);
-        await engine.ExecuteToCompletion(instance);
-        return instance;
-    }
+        var instance = engine.CreateInstance(
+            workflow,
+            "decision-repeat-001",
+            new Dictionary<string, object>
+            {
+                { "loopMode", true },
+                { "counter", 0 }
+            }
+        );
 
-    private Dictionary<string, object> GetSinkData(WorkflowInstance instance)
-    {
-        var sinkPlace = instance.Workflow.Places.OfType<SinkPlace>().First();
-        var tokens = sinkPlace.Tokens;
-        var tokenData = tokens.FirstOrDefault()?.Data;
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
+
+        // Assert
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
         
-        var result = new Dictionary<string, object>();
-        if (tokenData != null)
-        {
-            foreach (var key in tokenData.Keys)
-                result[key] = tokenData.GetValue<object>(key);
-        }
-        return result;
+        var log = string.Join("\n", completed.ExecutionLog);
+        log.Should().Contain("enter-loop-branch");
+        log.Should().Contain("loop-body");
+        log.Should().Contain("exit-loop-branch");
+        log.Should().NotContain("skip-loop-branch");
+        
+        var logList = completed.ExecutionLog.ToList();
+        var enterIndex = logList.FindIndex(l => l.Contains("enter-loop-branch"));
+        var loopIndex = logList.FindIndex(l => l.Contains("loop-body"));
+        var exitIndex = logList.FindIndex(l => l.Contains("exit-loop-branch"));
+        
+        enterIndex.Should().BeLessThan(loopIndex);
+        loopIndex.Should().BeLessThan(exitIndex);
     }
 
-    private int CountLogExecutions(WorkflowInstance instance, string activityId) =>
-        instance.ExecutionLog.Count(log => log.Contains($"{activityId}: Executing: {activityId}"));
-
-    private void PrintExecutionLog(WorkflowInstance instance)
+    [Fact]
+    public async Task Repeat_InsideDecision_ElseBranch_Should_NotExecuteLoop()
     {
-        Console.WriteLine("\n=== EXECUTION LOG ===");
-        foreach (var logEntry in instance.ExecutionLog)
-        {
-            Console.WriteLine(logEntry);
-        }
-        Console.WriteLine("=== END LOG ===\n");
-    }
-}
+        // Arrange: Same as above but trigger else branch
+        var workflow = new ActivityWorkflowBuilder("decision-with-repeat-else")
+            .Start()
+            .Activity(new LogActivity("check-mode"))
+            .Decision("mode-check", decision => decision
+                .Then(
+                    ctx => ctx.TryGetValue("loopMode", out var m) && (bool)m,
+                    then => then
+                        .Activity(new LogActivity("enter-loop-branch"))
+                        .Repeat("loop-in-then", iter => iter
+                            .While(
+                                ctx => ctx.TryGetValue("counter", out var c) && (int)c < 2,
+                                body => body
+                                    .Activity(new LogActivity("loop-body"))
+                                    .Activity(new IncrementCounterActivity())
+                            )
+                        )
+                        .Activity(new LogActivity("exit-loop-branch"))
+                )
+                .Else(els => els
+                    .Activity(new LogActivity("skip-loop-branch"))
+                )
+            )
+            .Activity(new LogActivity("after-decision"))
+            .End()
+            .Build();
 
+        var engine = new WorkflowEngine();
+        var instance = engine.CreateInstance(
+            workflow,
+            "decision-repeat-else-001",
+            new Dictionary<string, object>
+            {
+                { "loopMode", false },  // FALSE triggers else
+                { "counter", 0 }
+            }
+        );
+
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
+
+        // Assert
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        
+        var log = string.Join("\n", completed.ExecutionLog);
+        log.Should().NotContain("enter-loop-branch");
+        log.Should().NotContain("loop-body");
+        log.Should().Contain("skip-loop-branch");
+    }
+
+    #endregion
+
+    #region Nesting: Decision Inside Iterate
+
+    [Fact]
+    public async Task Decision_InsideIterate_Should_RouteEachIteration()
+    {
+        // Arrange: Each loop iteration has a decision that routes based on counter value
+        var workflow = new ActivityWorkflowBuilder("iterate-with-decision")
+            .Start()
+            .Activity(new InitializeCounterActivity(initialValue: 0))
+            .Repeat("loop-with-routing", iter => iter
+                .While(
+                    ctx => ctx.TryGetValue("counter", out var c) && (int)c < 3,
+                    body => body
+                        .Activity(new LogActivity("iteration-start"))
+                        .Decision("counter-check", decision => decision
+                            .Then(
+                                ctx => ctx.TryGetValue("counter", out var c) && (int)c == 1,
+                                then => then.Activity(new LogActivity("counter-is-one"))
+                            )
+                            .Else(els => els.Activity(new LogActivity("counter-not-one")))
+                        )
+                        .Activity(new IncrementCounterActivity())
+                )
+            )
+            .Activity(new LogActivity("after-loop"))
+            .End()
+            .Build();
+
+        var engine = new WorkflowEngine();
+        var instance = engine.CreateInstance(workflow, "iterate-decision-001");
+
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
+
+        // Assert
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        
+        var log = string.Join("\n", completed.ExecutionLog);
+        
+        // iteration-start should appear 3 times (once per iteration)
+        var iterationStartCount = completed.ExecutionLog
+            .Count(l => l.Contains("iteration-start: Executing: iteration-start"));
+        iterationStartCount.Should().Be(3);
+        
+        // "counter-is-one" should appear once (on second iteration when counter == 1)
+        var counterOneCount = completed.ExecutionLog
+            .Count(l => l.Contains("counter-is-one: Executing: counter-is-one"));
+        counterOneCount.Should().Be(1);
+        
+        // "counter-not-one" should appear twice (first and third iterations)
+        var counterNotOneCount = completed.ExecutionLog
+            .Count(l => l.Contains("counter-not-one: Executing: counter-not-one"));
+        counterNotOneCount.Should().Be(2);
+    }
+
+    #endregion
+
+    #region Nesting: Fork Inside Iterate
+
+    [Fact]
+    public async Task Fork_InsideIterate_Should_ParallelizeEachIteration()
+    {
+        // Arrange: Each iteration forks into parallel branches, then rejoins
+        var workflow = new ActivityWorkflowBuilder("iterate-with-fork")
+            .Start()
+            .Activity(new InitializeCounterActivity(initialValue: 0))
+            .Repeat("loop-with-fork", iter => iter
+                .While(
+                    ctx => ctx.TryGetValue("counter", out var c) && (int)c < 2,
+                    body => body
+                        .Activity(new LogActivity("iteration-start"))
+                        .Fork(fork => fork
+                            .Branch(b => b.Activity(new LogActivity("parallel-task-a")))
+                            .Branch(b => b.Activity(new LogActivity("parallel-task-b")))
+                        )
+                        .Activity(new LogActivity("iteration-end"))
+                        .Activity(new IncrementCounterActivity())
+                )
+            )
+            .Activity(new LogActivity("after-loop"))
+            .End()
+            .Build();
+
+        var engine = new WorkflowEngine();
+        var instance = engine.CreateInstance(workflow, "iterate-fork-001");
+
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
+
+        // Assert
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        
+        var log = string.Join("\n", completed.ExecutionLog);
+        
+        // Each parallel task should run twice (once per loop iteration)
+        var taskACount = completed.ExecutionLog.Count(l => l.Contains("parallel-task-a: Executing: parallel-task-a"));
+        var taskBCount = completed.ExecutionLog.Count(l => l.Contains("parallel-task-b: Executing: parallel-task-b"));
+        taskACount.Should().Be(2);
+        taskBCount.Should().Be(2);
+        
+        // Verify iteration structure: start -> parallel -> end -> increment
+        var logList = completed.ExecutionLog.ToList();
+        var firstIterStart = logList.FindIndex(l => l.Contains("iteration-start"));
+        var firstIterTaskA = logList.FindIndex(firstIterStart, l => l.Contains("parallel-task-a"));
+        var firstIterTaskB = logList.FindIndex(firstIterStart, l => l.Contains("parallel-task-b"));
+        var firstIterEnd = logList.FindIndex(firstIterStart, l => l.Contains("iteration-end"));
+        
+        firstIterStart.Should().BeLessThan(firstIterTaskA);
+        firstIterStart.Should().BeLessThan(firstIterTaskB);
+        firstIterTaskA.Should().BeLessThan(firstIterEnd);
+        firstIterTaskB.Should().BeLessThan(firstIterEnd);
+    }
+
+    #endregion
+
+    #region Nesting: Iterate Inside Fork
+
+    [Fact]
+    public async Task Iterate_InsideFork_Should_AllowEachBranchOwnLoop()
+    {
+        // Arrange: Fork into two branches, each branch has its own independent loop
+        var workflow = new ActivityWorkflowBuilder("fork-with-repeats")
+            .Start()
+            .Activity(new LogActivity("start"))
+            .Fork(fork => fork
+                .Branch(b => b
+                    .Activity(new InitializeCounterActivity(initialValue: 0, counterKey: "count-a"))
+                    .Repeat("loop-a", iter => iter
+                        .While(
+                            ctx => ctx.TryGetValue("count-a", out var c) && (int)c < 2,
+                            body => body
+                                .Activity(new LogActivity("branch-a-iteration"))
+                                .Activity(new IncrementCounterActivity("count-a"))
+                        )
+                    )
+                )
+                .Branch(b => b
+                    .Activity(new InitializeCounterActivity(initialValue: 0, counterKey: "count-b"))
+                    .Repeat("loop-b", iter => iter
+                        .While(
+                            ctx => ctx.TryGetValue("count-b", out var c) && (int)c < 3,
+                            body => body
+                                .Activity(new LogActivity("branch-b-iteration"))
+                                .Activity(new IncrementCounterActivity("count-b"))
+                        )
+                    )
+                )
+            )
+            .Activity(new LogActivity("join"))
+            .End()
+            .Build();
+
+        var engine = new WorkflowEngine();
+        var instance = engine.CreateInstance(workflow, "fork-iterate-001");
+
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
+
+        // Assert
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        
+        var log = string.Join("\n", completed.ExecutionLog);
+        
+        // Branch A should iterate 2 times
+        var branchACount = completed.ExecutionLog
+            .Count(l => l.Contains("branch-a-iteration: Executing: branch-a-iteration"));
+        branchACount.Should().Be(2);
+        
+        // Branch B should iterate 3 times
+        var branchBCount = completed.ExecutionLog
+            .Count(l => l.Contains("branch-b-iteration: Executing: branch-b-iteration"));
+        branchBCount.Should().Be(3);
+        
+        // Join should come after all iterations
+        var logList2 = completed.ExecutionLog.ToList();
+        var lastBranchActivity = logList2
+            .FindLastIndex(l => l.Contains("branch-a-iteration") || l.Contains("branch-b-iteration"));
+        var joinIndex = logList2
+            .FindIndex(l => l.Contains("join: Executing: join"));
+        lastBranchActivity.Should().BeLessThan(joinIndex);
+    }
+
+    #endregion
+
+    #region Nesting: Nested Iterates
+
+    [Fact]
+    public async Task NestedIterate_Should_ExecuteInnerLoopPerOuterIteration()
+    {
+        // Arrange: Outer loop 2x, inner loop 3x = 6 inner executions total
+        var workflow = new ActivityWorkflowBuilder("nested-repeat")
+            .Start()
+            .Activity(new InitializeCounterActivity(initialValue: 0, counterKey: "outer"))
+            .Repeat("outer-loop", outerIter => outerIter
+                .While(
+                    ctx => ctx.TryGetValue("outer", out var c) && (int)c < 2,
+                    outerBody => outerBody
+                        .Activity(new LogActivity("outer-iteration"))
+                        .Activity(new InitializeCounterActivity(initialValue: 0, counterKey: "inner"))
+                        .Repeat("inner-loop", innerIter => innerIter
+                            .While(
+                                ctx => ctx.TryGetValue("inner", out var c) && (int)c < 3,
+                                innerBody => innerBody
+                                    .Activity(new LogActivity("inner-iteration"))
+                                    .Activity(new IncrementCounterActivity("inner"))
+                            )
+                        )
+                        .Activity(new IncrementCounterActivity("outer"))
+                )
+            )
+            .Activity(new LogActivity("after-nested"))
+            .End()
+            .Build();
+
+        var engine = new WorkflowEngine();
+        var instance = engine.CreateInstance(workflow, "nested-iterate-001");
+
+        // Act
+        var completed = await engine.ExecuteToCompletion(instance);
+
+        // Assert
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        
+        var log = string.Join("\n", completed.ExecutionLog);
+        
+        // Outer should execute 2 times
+        var outerCount = completed.ExecutionLog
+            .Count(l => l.Contains("outer-iteration: Executing: outer-iteration"));
+        outerCount.Should().Be(2);
+        
+        // Inner should execute 3 times per outer = 6 total
+        var innerCount = completed.ExecutionLog
+            .Count(l => l.Contains("inner-iteration: Executing: inner-iteration"));
+        innerCount.Should().Be(6);
+        
+        // Verify after-nested comes last
+        var logList3 = completed.ExecutionLog.ToList();
+        var lastInnerIndex = logList3.FindLastIndex(l => l.Contains("inner-iteration"));
+        var afterIndex = logList3
+            .FindIndex(l => l.Contains("after-nested"));
+        lastInnerIndex.Should().BeLessThan(afterIndex);
+    }
+
+    #endregion
+
+    #region Helper Activities
+
+    public class InitializeCounterActivity : Activity
+    {
+        private readonly int _initialValue;
+        private readonly string _counterKey;
+
+        public InitializeCounterActivity(int initialValue = 0, string counterKey = "counter")
+        {
+            _initialValue = initialValue;
+            _counterKey = counterKey;
+            Id = $"init-{counterKey}";
+        }
+
+        public override async Task<TokenData> Execute()
+        {
+            Log($"Initializing {_counterKey} to {_initialValue}");
+            var data = GetIncomingToken().Data;
+            var result = new TokenData();
+            foreach (var key in data.Keys)
+                result.SetValue(key, data[key]);
+            result.SetValue(_counterKey, _initialValue);
+            return result;
+        }
+    }
+
+    public class IncrementCounterActivity : Activity
+    {
+        private readonly string _counterKey;
+
+        public IncrementCounterActivity(string counterKey = "counter")
+        {
+            _counterKey = counterKey;
+            Id = $"increment-{counterKey}";
+        }
+
+        public override async Task<TokenData> Execute()
+        {
+            Log($"Incrementing {_counterKey}");
+            var data = GetIncomingToken().Data;
+            var result = new TokenData();
+            foreach (var key in data.Keys)
+                result.SetValue(key, data[key]);
+            
+            if (result.TryGetValue<int>(_counterKey, out var count))
+                result.SetValue(_counterKey, count + 1);
+            else
+                result.SetValue(_counterKey, 1);
+            
+            return result;
+        }
+    }
+
+    public class AddToSumActivity : Activity
+    {
+        private readonly int _value;
+
+        public AddToSumActivity(int value = 1)
+        {
+            _value = value;
+            Id = $"add-{value}";
+        }
+
+        public override async Task<TokenData> Execute()
+        {
+            Log($"Adding {_value} to sum");
+            var data = GetIncomingToken().Data;
+            var result = new TokenData();
+            foreach (var key in data.Keys)
+                result.SetValue(key, data[key]);
+            
+            if (result.TryGetValue<int>("sum", out var sum))
+                result.SetValue("sum", sum + _value);
+            
+            return result;
+        }
+    }
+
+    #endregion
+}

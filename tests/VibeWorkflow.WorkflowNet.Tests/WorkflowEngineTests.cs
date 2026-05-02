@@ -137,6 +137,70 @@ public class WorkflowEngineTests
     }
 
     [Fact]
+    public void Engine_CreateInstance_Should_NotMutateWorkflowDefinitionMarking()
+    {
+        // Arrange
+        var workflow = new ActivityWorkflowBuilder("definition-immutable-create")
+            .Start()
+            .Activity(new LogActivity("step"))
+            .End()
+            .Build();
+
+        var sourceBefore = workflow.SourcePlace?.TokenCount ?? 0;
+        var sinkBefore = workflow.SinkPlace?.TokenCount ?? 0;
+
+        var engine = new WorkflowEngine();
+
+        // Act
+        var instance = engine.CreateInstance(workflow, "immutable-create-001");
+
+        // Assert: Definition remains unchanged
+        (workflow.SourcePlace?.TokenCount ?? 0).Should().Be(sourceBefore);
+        (workflow.SinkPlace?.TokenCount ?? 0).Should().Be(sinkBefore);
+
+        // Runtime state exists on the instance-owned workflow clone
+        (instance.Workflow.SourcePlace?.TokenCount ?? 0).Should().Be(1);
+        instance.Workflow.Should().NotBeSameAs(workflow);
+    }
+
+    [Fact]
+    public async Task Engine_Should_KeepDefinitionAndInstancesIsolated()
+    {
+        // Arrange
+        var workflow = new ActivityWorkflowBuilder("definition-immutable-execute")
+            .Start()
+            .Activity(new LogActivity("step-1"))
+            .Activity(new LogActivity("step-2"))
+            .End()
+            .Build();
+
+        var engine = new WorkflowEngine();
+        var instanceA = engine.CreateInstance(workflow, "immutable-exec-a");
+        var instanceB = engine.CreateInstance(workflow, "immutable-exec-b");
+
+        // Act
+        var completedA = await engine.ExecuteToCompletion(instanceA);
+
+        // Assert: first instance completed
+        completedA.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        completedA.IsComplete.Should().BeTrue();
+
+        // Assert: second instance is still untouched and still has start token
+        instanceB.Status.Should().Be(WorkflowInstanceStatus.Pending);
+        (instanceB.Workflow.SourcePlace?.TokenCount ?? 0).Should().Be(1);
+        (instanceB.Workflow.SinkPlace?.TokenCount ?? 0).Should().Be(0);
+
+        // Assert: shared workflow definition remains unchanged
+        (workflow.SourcePlace?.TokenCount ?? 0).Should().Be(0);
+        (workflow.SinkPlace?.TokenCount ?? 0).Should().Be(0);
+
+        // Assert: instance runtime workflows are isolated from each other and from definition
+        instanceA.Workflow.Should().NotBeSameAs(instanceB.Workflow);
+        instanceA.Workflow.Should().NotBeSameAs(workflow);
+        instanceB.Workflow.Should().NotBeSameAs(workflow);
+    }
+
+    [Fact]
     public async Task Engine_Should_PassTokenDataThroughActivities()
     {
         // Arrange

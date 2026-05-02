@@ -185,7 +185,7 @@ public class ActivityWorkflowBuilder
     }
 
     /// <summary>
-    /// While loop - repeat body while condition is true
+    /// Repeat - while loop with condition-driven body execution
     /// </summary>
     public ActivityWorkflowBuilder Repeat(string repeatId, Action<RepeatBuilder> configure)
     {
@@ -194,23 +194,7 @@ public class ActivityWorkflowBuilder
 
         var repeatBuilder = new RepeatBuilder(this, _currentOutput, repeatId);
         configure(repeatBuilder);
-        _currentOutput = repeatBuilder.Join();
-
-        return this;
-    }
-
-    /// <summary>
-    /// Iterate - while loop with condition-driven body execution
-    /// Alternative to Repeat with simpler structure
-    /// </summary>
-    public ActivityWorkflowBuilder Iterate(string iterateId, Action<IterateBuilder> configure)
-    {
-        if (_currentOutput == null)
-            throw new InvalidOperationException("Must call Start() first");
-
-        var iterateBuilder = new IterateBuilder(this, _currentOutput, iterateId);
-        configure(iterateBuilder);
-        _currentOutput = iterateBuilder.Exit();
+        _currentOutput = repeatBuilder.Exit();
 
         return this;
     }
@@ -421,17 +405,18 @@ public class DecisionBuilder
     internal Place Join()
     {
         var joinId = _decisionId + "_join";
-        var joinActivity = new XorJoinActivity(joinId);
-        var joinTransition = _parent.AddTransition(joinId);
-        _parent.RegisterTransitionActivity(joinId, joinActivity);
-        
         var joinPlace = _parent.AddPlace(joinId + "_p");
-        _parent.AddArc<NormalArc>(joinTransition, joinPlace);
+        var mergeIndex = 0;
 
         foreach (var (_, branch, _) in _branches)
         {
             var branchOutput = branch.GetOutput();
-            _parent.AddArc<NormalArc>(branchOutput, joinTransition);
+            var mergeTransitionId = $"{joinId}_merge_{mergeIndex++}";
+            var mergeActivity = new XorJoinActivity(mergeTransitionId);
+            var mergeTransition = _parent.AddTransition(mergeTransitionId);
+            _parent.RegisterTransitionActivity(mergeTransitionId, mergeActivity);
+            _parent.AddArc<NormalArc>(branchOutput, mergeTransition);
+            _parent.AddArc<NormalArc>(mergeTransition, joinPlace);
         }
 
         if (_elseBranch != null && _elseStart != null)
@@ -441,7 +426,12 @@ public class DecisionBuilder
             _parent.AddArcWithGuard(_decisionTransition, _elseStart, elseGuard);
 
             var elseOutput = _elseBranch.GetOutput();
-            _parent.AddArc<NormalArc>(elseOutput, joinTransition);
+            var elseMergeTransitionId = $"{joinId}_merge_else";
+            var elseMergeActivity = new XorJoinActivity(elseMergeTransitionId);
+            var elseMergeTransition = _parent.AddTransition(elseMergeTransitionId);
+            _parent.RegisterTransitionActivity(elseMergeTransitionId, elseMergeActivity);
+            _parent.AddArc<NormalArc>(elseOutput, elseMergeTransition);
+            _parent.AddArc<NormalArc>(elseMergeTransition, joinPlace);
         }
 
         return joinPlace;
@@ -580,14 +570,6 @@ public class BranchBuilder
         return WithBranchContext(() => _parent.Repeat(repeatId, configure));
     }
 
-    /// <summary>
-    /// Add an iterate loop within this branch
-    /// </summary>
-    public BranchBuilder Iterate(string iterateId, Action<IterateBuilder> configure)
-    {
-        return WithBranchContext(() => _parent.Iterate(iterateId, configure));
-    }
-
     private BranchBuilder WithBranchContext(Action action)
     {
         var oldOutput = _parent.GetCurrentOutput();
@@ -602,87 +584,4 @@ public class BranchBuilder
     /// Get the output place of this branch
     /// </summary>
     internal Place GetOutput() => _output;
-}
-
-/// <summary>
-/// Builder for while loop (repeat) construct
-/// </summary>
-public class RepeatBuilder
-{
-    private readonly ActivityWorkflowBuilder _parent;
-    private readonly Place _input;
-    private readonly string _repeatId;
-    private readonly Transition _loopTransition;
-    private readonly WhileLoopActivity _loopActivity;
-    private readonly Place _loopEntryPlace; // OR-join point for initial entry and loop-back
-    private Func<IDictionary<string, object>, bool> _condition = _ => true;
-    private BranchBuilder? _body;
-    private Place? _bodyStart;
-
-    public RepeatBuilder(ActivityWorkflowBuilder parent, Place input, string repeatId)
-    {
-        _parent = parent;
-        _input = input;
-        _repeatId = repeatId;
-
-        // Create OR-join place: accepts tokens from EITHER initial entry OR loop-back
-        // This implements the implicit OR-join pattern from van der Aalst (place with multiple incoming arcs)
-        _loopEntryPlace = _parent.AddPlace(_repeatId + "_entry");
-        
-        // Create pass-through transition for initial entry (Place→Transition→Place)
-        var passthroughActivity = new PassthroughActivity(_repeatId + "_init");
-        var initialTransition = _parent.AddTransition(_repeatId + "_init");
-        _parent.RegisterTransitionActivity(_repeatId + "_init", passthroughActivity);
-        _parent.AddArc<NormalArc>(_input, initialTransition);
-        _parent.AddArc<NormalArc>(initialTransition, _loopEntryPlace);
-
-        // Create XOR-split routing activity for condition evaluation
-        _loopActivity = new WhileLoopActivity(_repeatId + "_loop");
-        _loopTransition = _parent.AddTransition(_loopActivity.Id);
-        _parent.RegisterTransitionActivity(_loopActivity.Id, _loopActivity);
-        _parent.AddArc<NormalArc>(_loopEntryPlace, _loopTransition);
-    }
-
-    /// <summary>
-    /// Define the loop condition and body
-    /// </summary>
-    public RepeatBuilder While(Func<IDictionary<string, object>, bool> condition, Action<BranchBuilder> configureBody)
-    {
-        _condition = condition ?? (_ => true);
-
-        // Create entry to loop body
-        _bodyStart = _parent.AddPlace(_repeatId + "_body");
-        _parent.AddArcWithGuard(_loopTransition, _bodyStart, _condition);
-
-        // Configure loop body
-        _body = new BranchBuilder(_parent, _bodyStart);
-        configureBody(_body);
-
-        return this;
-    }
-
-    /// <summary>
-    /// Create loop structure and return output place
-    /// </summary>
-    internal Place Join()
-    {
-        if (_body == null || _bodyStart == null)
-            throw new InvalidOperationException("While() must be called before Join()");
-
-        // Create exit path (when condition is false)
-        var exitPlace = _parent.AddPlace(_repeatId + "_exit");
-        var negatedCondition = new Func<IDictionary<string, object>, bool>(ctx => !_condition(ctx));
-        _parent.AddArcWithGuard(_loopTransition, exitPlace, negatedCondition);
-
-        // Create loop-back path from body output to OR-join entry place
-        // Uses a pass-through transition to maintain Place→Transition→Place pattern
-        var bodyOutput = _body.GetOutput();
-        var loopBackActivity = new PassthroughActivity(_repeatId + "_loopback");
-        var loopBackTransition = _parent.AddTransition(_repeatId + "_loopback");
-        _parent.RegisterTransitionActivity(_repeatId + "_loopback", loopBackActivity);
-        _parent.AddArc<NormalArc>(bodyOutput, loopBackTransition);
-        _parent.AddArc<NormalArc>(loopBackTransition, _loopEntryPlace);
-
-        return exitPlace;
-    }
 }
