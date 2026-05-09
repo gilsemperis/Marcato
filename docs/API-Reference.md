@@ -1,101 +1,316 @@
-# ActivityWorkflowBuilder API Reference
+# VibeWorkflow API Reference
 
-## Overview
+## Activity Base Class
 
-`ActivityWorkflowBuilder` provides a fluent API for defining workflow structures using high-level activity patterns. It hides the underlying Petri net implementation details.
+All workflow activities extend `Activity` and implement `Execute`.
 
-## Class Signature
+```csharp
+public abstract class Activity
+{
+    public string Id { get; set; }
+
+    public abstract Task<TokenData> Execute(IActivityContext context, IToken incomingToken);
+
+    protected static TokenData CopyData(IToken incomingToken);
+    protected void Log(IActivityContext context, string message);
+}
+```
+
+**`Execute(IActivityContext context, IToken incomingToken)`**
+
+The sole method to implement. Receives workflow metadata via `context` and the incoming token via `incomingToken`. Returns a `TokenData` representing the outgoing token.
+
+Activities are **stateless** — all per-execution state arrives as parameters, not injected fields. The same activity instance can safely be shared across concurrent workflow executions.
+
+**`CopyData(incomingToken)`** — returns a copy of all key-value pairs from the incoming token's data. Use as the starting point for the result, then set only the keys this activity owns.
+
+**`Log(context, message)`** — appends a timestamped `[yyyy-MM-dd HH:mm:ss.fff] <ActivityId>: <message>` entry to `context.ExecutionLog`. Entries are visible in `instance.ExecutionLog` and in `TransitionCompletedEvent.OutputData`.
+
+**Minimal example:**
+
+```csharp
+public class SendEmailActivity : Activity
+{
+    public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
+    {
+        var email = incomingToken.Data["email"].ToString();
+        Log(context, $"Sending email to {email}");
+        await SendEmailAsync(email);
+
+        var result = CopyData(incomingToken);
+        result.SetValue("emailSent", true);
+        return result;
+    }
+}
+```
+
+---
+
+## IActivityContext
+
+Provides workflow-level metadata to a running activity.
+
+```csharp
+public interface IActivityContext
+{
+    string WorkflowName { get; }
+    string WorkflowInstanceId { get; }
+    IDictionary<string, object> WorkflowVariables { get; }
+    IServiceProvider? ServiceProvider { get; }
+    IList<string> ExecutionLog { get; }
+}
+```
+
+| Property | Description |
+| --- | --- |
+| `WorkflowName` | Name supplied to `ActivityWorkflowBuilder` |
+| `WorkflowInstanceId` | Instance identifier from `engine.CreateInstance` |
+| `WorkflowVariables` | Shared mutable dictionary scoped to the instance |
+| `ServiceProvider` | Optional DI container (passed to `WorkflowEngine`) |
+| `ExecutionLog` | Live log; `Log(context, msg)` appends here |
+
+---
+
+## WorkflowEngine
+
+Executes workflow instances.
+
+```csharp
+public class WorkflowEngine
+{
+    public WorkflowEngine(
+        IServiceProvider? serviceProvider = null,
+        IWorkflowEventStore? eventStore = null,
+        ISnapshotStore? snapshotStore = null,
+        ISnapshotPolicy? snapshotPolicy = null);
+
+    public WorkflowInstance CreateInstance(
+        WorkflowNet workflow,
+        string? instanceId = null,
+        IDictionary<string, object>? initialData = null);
+
+    public Task<WorkflowInstance> ExecuteToCompletion(WorkflowInstance instance);
+}
+```
+
+**Constructor parameters** (all optional):
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `serviceProvider` | `null` | DI container forwarded via `IActivityContext.ServiceProvider` |
+| `eventStore` | `NullWorkflowEventStore` | Receives lifecycle events for audit / recovery |
+| `snapshotStore` | `NullSnapshotStore` | Stores periodic marking snapshots |
+| `snapshotPolicy` | `NeverSnapshotPolicy` | Controls when snapshots are taken |
+
+**`CreateInstance`** — deep-copies the workflow definition so the definition's marking is never mutated. Each instance gets its own copy of the Petri net with a token on the source place. `instanceId` defaults to a new GUID when `null`.
+
+**`ExecuteToCompletion`** — fires enabled transitions repeatedly until the workflow reaches a completed or failed state. Returns the same instance for fluent chaining. Publishes `WorkflowStartedEvent` on entry and `WorkflowCompletedEvent` / `WorkflowFailedEvent` on exit.
+
+**Usage with event store and snapshots:**
+
+```csharp
+var eventStore = new InMemoryWorkflowEventStore();
+var snapshotStore = new InMemorySnapshotStore();
+
+var engine = new WorkflowEngine(
+    eventStore: eventStore,
+    snapshotStore: snapshotStore,
+    snapshotPolicy: new EveryNStepsSnapshotPolicy(10));
+
+var instance = engine.CreateInstance(workflow, "order-001", initialData);
+await engine.ExecuteToCompletion(instance);
+```
+
+---
+
+## IWorkflowEventStore
+
+Persistent ordered log of workflow lifecycle events (audit trail and recovery source of truth).
+
+```csharp
+public interface IWorkflowEventStore
+{
+    Task AppendAsync(WorkflowEvent @event);
+    Task<IReadOnlyList<WorkflowEvent>> LoadAsync(
+        string workflowInstanceId,
+        long afterSequenceNumber = 0);
+}
+```
+
+**Built-in implementations:**
+
+| Class | Use |
+| --- | --- |
+| `InMemoryWorkflowEventStore` | Tests and development |
+| `NullWorkflowEventStore` | Default no-op (no-arg `WorkflowEngine` constructor) |
+
+**Event types published by the engine:**
+
+| Event | When published |
+| --- | --- |
+| `WorkflowStartedEvent` | Instance begins execution |
+| `TransitionStartedEvent` | Immediately before `activity.Execute()` |
+| `TransitionCompletedEvent` | After `Execute()` returns successfully |
+| `TransitionFailedEvent` | When `Execute()` throws |
+| `WorkflowCompletedEvent` | Instance reaches sink place |
+| `WorkflowFailedEvent` | Unrecoverable failure or deadlock |
+
+**Recovery pattern:** a `TransitionStartedEvent` with no matching `TransitionCompletedEvent` identifies the crash point. Because activities are idempotent, re-firing that transition on restart is safe.
+
+---
+
+## WorkflowEvent (base record)
+
+```csharp
+public abstract record WorkflowEvent
+{
+    public string WorkflowInstanceId { get; init; }
+    public string WorkflowName { get; init; }
+    public DateTime Timestamp { get; init; }
+    public long SequenceNumber { get; init; }
+}
+```
+
+`TransitionCompletedEvent` additionally carries `Duration` (a `TimeSpan`) and `OutputData` (the returned `TokenData`). `TransitionFailedEvent` carries `Duration`, `ErrorMessage`, and `ErrorType`.
+
+---
+
+## ISnapshotStore
+
+Stores periodic point-in-time captures of the full workflow marking and variables.
+
+```csharp
+public interface ISnapshotStore
+{
+    Task SaveAsync(WorkflowSnapshot snapshot);
+    Task<WorkflowSnapshot?> LoadLatestAsync(string workflowInstanceId);
+}
+```
+
+**Built-in implementations:**
+
+| Class | Use |
+| --- | --- |
+| `InMemorySnapshotStore` | Tests and development |
+| `NullSnapshotStore` | Default no-op |
+
+---
+
+## ISnapshotPolicy
+
+Controls when snapshots are taken.
+
+```csharp
+public interface ISnapshotPolicy
+{
+    bool ShouldSnapshot(WorkflowInstance instance, int stepsSinceLastSnapshot);
+}
+```
+
+**Built-in policies:**
+
+| Class | Behaviour |
+| --- | --- |
+| `NeverSnapshotPolicy` | Never snapshots (default) |
+| `AlwaysSnapshotPolicy` | After every step |
+| `EveryNStepsSnapshotPolicy(n)` | After every N steps |
+
+Implement `ISnapshotPolicy` for custom logic (e.g. snapshot at specific decision points, after elapsed wall-clock time, or when token data satisfies a predicate).
+
+---
+
+## ActivityWorkflowBuilder
+
+Fluent API for defining workflow structure.
 
 ```csharp
 public class ActivityWorkflowBuilder
 {
     public ActivityWorkflowBuilder(string name);
-    // ... methods
 }
 ```
 
-## Methods
-
 ### Start()
 
-Optionally initializes the workflow with an explicit source place. A source place is created automatically by the constructor, so this method is optional.
+Optional — source place is created automatically by the constructor.
 
 ```csharp
 public ActivityWorkflowBuilder Start()
 ```
 
-**Usage:**
-```csharp
-var builder = new ActivityWorkflowBuilder("my-workflow")
-    .Start()  // Optional - source place already created
-    // ... other methods
-```
-
-**Notes:**
-- Source place is created automatically in the constructor
-- Calling `Start()` is optional for backward compatibility
-- Useful when explicitly showing workflow intent
-- Has no effect - provided for code clarity and backward compatibility
-
----
-
 ### Activity()
 
-Adds a sequential activity to the workflow.
+Adds a sequential automatic activity.
 
 ```csharp
 public ActivityWorkflowBuilder Activity(Activity activity)
 ```
 
-**Parameters:**
-- `activity`: An instance of a class extending `Activity`
+Activities execute in the order added. Each receives the outgoing token of the previous activity.
+
+### ManualActivity()
+
+Adds an activity requiring manual intervention (backed by a `ManualTransition`).
+
+```csharp
+public ActivityWorkflowBuilder ManualActivity(Activity activity, string requiredRole)
+```
 
 **Usage:**
 ```csharp
-.Activity(new ProcessOrderActivity())
-.Activity(new SendEmailActivity())
+.ManualActivity(new ApproveRequestActivity(), "manager")
 ```
 
-**Notes:**
-- Activities execute in the order added
-- Each activity receives token data from the previous activity
+### TimedActivity()
 
----
+Adds an activity with a configurable delay before execution (backed by a `TimedTransition`).
+
+```csharp
+public ActivityWorkflowBuilder TimedActivity(Activity activity, TimeSpan delay)
+```
+
+**Usage:**
+```csharp
+.TimedActivity(new RetryActivity(), TimeSpan.FromMinutes(5))
+```
+
+### MessageActivity()
+
+Adds an activity triggered by an external message or event (backed by a `MessageTransition`).
+
+```csharp
+public ActivityWorkflowBuilder MessageActivity(
+    Activity activity,
+    string messageType,
+    string correlationKey)
+```
+
+**Usage:**
+```csharp
+.MessageActivity(new ProcessWebhookActivity(), "PaymentReceived", "orderId")
+```
 
 ### Fork()
 
-Creates parallel branches (AND-split pattern). All branches execute concurrently and synchronize at the join.
+AND-split: all branches execute concurrently and synchronize at the implicit join.
 
 ```csharp
 public ActivityWorkflowBuilder Fork(Action<ForkBuilder> configureFork)
 ```
 
-**Parameters:**
-- `configureFork`: Configuration action receiving a `ForkBuilder`
-
 **Usage:**
 ```csharp
 .Fork(fork => fork
-    .Branch(b => b
-        .Activity(new FetchDataA()))
-    .Branch(b => b
-        .Activity(new FetchDataB())
-        .Activity(new ProcessDataB()))
-    .Branch(b => b
-        .Activity(new FetchDataC()))
+    .Branch(b => b.Activity(new FetchDataA()))
+    .Branch(b => b.Activity(new FetchDataB()))
 )
 ```
 
-**Notes:**
-- All branches must complete before workflow continues
-- Token data from all branches is merged at the join point
-- Use for concurrent operations (parallel API calls, simultaneous processing)
-
----
+Token data from all branches is merged at the join using last-write-wins. Each branch should set only the keys it owns.
 
 ### Decision()
 
-Creates conditional branches (XOR-split pattern). Only one branch executes based on guard conditions.
+XOR-split: exactly one branch executes based on guard conditions evaluated in order.
 
 ```csharp
 public ActivityWorkflowBuilder Decision(
@@ -103,35 +318,18 @@ public ActivityWorkflowBuilder Decision(
     Action<DecisionBuilder> configureDecision)
 ```
 
-**Parameters:**
-- `decisionId`: Unique identifier for this decision point
-- `configureDecision`: Configuration action receiving a `DecisionBuilder`
-
 **Usage:**
 ```csharp
 .Decision("check-status", decision => decision
     .Then(ctx => ctx.TryGetValue("status", out var s) && s.ToString() == "approved",
-        approvedBranch => approvedBranch
-            .Activity(new ProcessApproval())
-            .Activity(new NotifyUser()))
-    .Then(ctx => ctx.TryGetValue("status", out var s) && s.ToString() == "pending",
-        pendingBranch => pendingBranch
-            .Activity(new WaitForReview()))
-    .Else(rejectedBranch => rejectedBranch
-        .Activity(new HandleRejection()))
+        approved => approved.Activity(new ProcessApproval()))
+    .Else(other => other.Activity(new HandleRejection()))
 )
 ```
 
-**Notes:**
-- Guards are evaluated in order; first matching branch executes
-- `.Else()` provides default branch if no guards match
-- Only ONE branch executes (exclusive choice)
-
----
-
 ### Repeat()
 
-Creates a while loop construct (XOR-split with loop-back). Body executes repeatedly while condition is true.
+While-loop: body executes repeatedly while the condition is true. Condition is checked before each iteration (may execute zero times).
 
 ```csharp
 public ActivityWorkflowBuilder Repeat(
@@ -139,34 +337,88 @@ public ActivityWorkflowBuilder Repeat(
     Action<RepeatBuilder> configure)
 ```
 
-**Parameters:**
-- `repeatId`: Unique identifier for this loop
-- `configure`: Configuration action receiving a `RepeatBuilder`
-
 **Usage:**
 ```csharp
 .Repeat("process-items", repeat => repeat
     .While(
-        ctx => (int)ctx.GetValueOrDefault("itemCount", 0) < 10,
+        ctx => (int)ctx.GetValueOrDefault("count", 0) < 5,
         body => body
-            .Activity(new ProcessItemActivity())
-            .Activity(new IncrementCounterActivity())
+            .Activity(new ProcessItem())
+            .Activity(new IncrementCounter())
     )
 )
 ```
 
-**Notes:**
-- Condition is evaluated at loop entry and after each body execution
-- Body executes zero or more times (condition tested before first execution)
-- Loop exit returns the token from the final iteration
-- Activities in body can mutate token data for condition re-evaluation
-- Supports nested loops and combinations with Fork/Decision patterns
+### End()
+
+Optional — sink place is created automatically by `Build()` when not explicitly provided.
+
+```csharp
+public ActivityWorkflowBuilder End()
+```
+
+### Build()
+
+Constructs and returns the `WorkflowNet` instance.
+
+```csharp
+public WorkflowNet Build()
+```
+
+### BuildAndValidate()
+
+Builds and validates the workflow as a proper WF-net. Throws `InvalidOperationException` if validation fails.
+
+```csharp
+public WorkflowNet BuildAndValidate()
+```
+
+### WithStartActivity() / WithEndActivity()
+
+Replace the implicit no-op start/end transitions with real activities.
+
+```csharp
+public ActivityWorkflowBuilder WithStartActivity(Activity activity)
+public ActivityWorkflowBuilder WithEndActivity(Activity activity)
+```
+
+---
+
+## DecisionBuilder
+
+### Then()
+
+Adds a guarded branch. First matching guard wins.
+
+```csharp
+public DecisionBuilder Then(
+    Func<IDictionary<string, object>, bool> guard,
+    Action<ActivityWorkflowBuilder> configureBranch)
+```
+
+### Else()
+
+Default branch when no guards match.
+
+```csharp
+public DecisionBuilder Else(Action<ActivityWorkflowBuilder> configureBranch)
+```
+
+---
+
+## ForkBuilder
+
+### Branch()
+
+Adds one parallel branch. Call multiple times for multiple concurrent branches.
+
+```csharp
+public ForkBuilder Branch(Action<ActivityWorkflowBuilder> configureBranch)
+```
 
 ---
 
 ## RepeatBuilder
-
-Configures the loop body and condition.
 
 ### While()
 
@@ -178,172 +430,7 @@ public RepeatBuilder While(
     Action<BranchBuilder> configureBody)
 ```
 
-**Parameters:**
-- `condition`: Predicate evaluated before each iteration to determine if body executes
-- `configureBody`: Configuration action receiving a `BranchBuilder` for defining loop body
-
-**Returns:**
-- `RepeatBuilder`: For chaining
-
-**Usage:**
-```csharp
-.Repeat("retry-operation", repeat => repeat
-    .While(
-        ctx => (int)ctx.GetValueOrDefault("attempts", 0) < 3,
-        body => body
-            .Activity(new AttemptOperationActivity())
-            .Activity(new IncrementAttemptsActivity())
-    )
-)
-```
-
-**Notes:**
-- Condition receives current token data as context
-- Body is a `BranchBuilder`, supporting all normal branch operations (Activity, Decision, Fork, nested Repeat)
-
----
-
-### End()
-
-Optionally completes the workflow definition with an explicit sink place. A sink place is created automatically by `Build()` if not explicitly set, so this method is optional.
-
-```csharp
-public ActivityWorkflowBuilder End()
-
-Optionally completes the workflow definition with an explicit sink place. A sink place is created automatically by `Build()` if not explicitly set, so this method is optional.
-
-```csharp
-public ActivityWorkflowBuilder End()
-```
-
-**Usage:**
-```csharp
-.Activity(new FinalStep())
-.End()  // Optional - sink place created automatically by Build()
-.Build();
-```
-
-**Notes:**
-- Sink place is created automatically by `Build()` if needed
-- Calling `End()` is optional for backward compatibility
-- Useful when explicitly showing workflow intent
-
----
-
-### Build()
-
-Constructs and returns the `WorkflowNet` instance.
-
-```csharp
-public WorkflowNet Build()
-```
-
-**Returns:**
-- `WorkflowNet`: The complete workflow definition ready for execution
-
-**Usage:**
-```csharp
-var workflow = new ActivityWorkflowBuilder("my-workflow")
-    .Start()
-    .Activity(new StepOne())
-    .End()
-    .Build();
-```
-
----
-
-### BuildAndValidate()
-
-Builds the workflow and validates it as a proper WF-net.
-
-```csharp
-public WorkflowNet BuildAndValidate()
-```
-
-**Returns:**
-- `WorkflowNet`: The validated workflow definition
-
-**Throws:**
-- `InvalidOperationException`: If workflow is not a valid WF-net
-
-**Usage:**
-```csharp
-var workflow = new ActivityWorkflowBuilder("my-workflow")
-    .Start()
-    .Activity(new StepOne())
-    .End()
-    .BuildAndValidate();  // Throws if invalid
-```
-
----
-
-## DecisionBuilder Methods
-
-### Then()
-
-Adds a conditional branch that executes when the guard evaluates to true.
-
-```csharp
-public DecisionBuilder Then(
-    Func<IDictionary<string, object>, bool> guard,
-    Action<ActivityWorkflowBuilder> configureBranch)
-```
-
-**Parameters:**
-- `guard`: Condition function evaluating token data
-- `configureBranch`: Branch definition
-
-**Usage:**
-```csharp
-.Then(ctx => ctx["amount"] is int amt && amt > 1000,
-    branch => branch
-        .Activity(new RequireApproval()))
-```
-
----
-
-### Else()
-
-Adds a default branch that executes when no other guards match.
-
-```csharp
-public DecisionBuilder Else(Action<ActivityWorkflowBuilder> configureBranch)
-```
-
-**Parameters:**
-- `configureBranch`: Default branch definition
-
-**Usage:**
-```csharp
-.Else(branch => branch
-    .Activity(new DefaultHandling()))
-```
-
----
-
-## ForkBuilder Methods
-
-### Branch()
-
-Adds a parallel branch to the fork.
-
-```csharp
-public ForkBuilder Branch(Action<ActivityWorkflowBuilder> configureBranch)
-```
-
-**Parameters:**
-- `configureBranch`: Branch definition
-
-**Usage:**
-```csharp
-.Branch(b => b
-    .Activity(new ParallelTask1())
-    .Activity(new ParallelTask2()))
-```
-
-**Notes:**
-- Add multiple branches by calling `Branch()` multiple times
-- All branches execute concurrently
+`condition` receives current token data; `configureBody` is a `BranchBuilder` supporting all normal builder operations including nested `Fork`, `Decision`, and `Repeat`.
 
 ---
 
@@ -353,95 +440,45 @@ public ForkBuilder Branch(Action<ActivityWorkflowBuilder> configureBranch)
 using VibeWorkflow.WorkflowNet;
 using VibeWorkflow.PetriNet;
 
+// Define workflow
 var workflow = new ActivityWorkflowBuilder("order-fulfillment")
-    .Start()
-    
-    // Sequential validation
     .Activity(new ValidateOrderActivity())
-    .Activity(new CheckInventoryActivity())
-    
-    // Decision point
     .Decision("inventory-check", decision => decision
-        .Then(ctx => ctx.TryGetValue("inStock", out var stock) && (bool)stock,
+        .Then(ctx => ctx.TryGetValue("inStock", out var s) && (bool)s,
             inStock => inStock
-                // Parallel processing
                 .Fork(fork => fork
                     .Branch(b => b.Activity(new ProcessPaymentActivity()))
                     .Branch(b => b.Activity(new ReserveInventoryActivity()))
-                    .Branch(b => b.Activity(new GenerateShippingLabelActivity()))
                 )
                 .Activity(new ShipOrderActivity()))
         .Else(outOfStock => outOfStock
-            .Activity(new NotifyCustomerActivity())
-            .Activity(new CreateBackorderActivity()))
+            .Activity(new NotifyCustomerActivity()))
     )
-    
-    .Activity(new SendConfirmationActivity())
-    .End()
-    .BuildAndValidate();
+    .Build();
 
-// Execute
-var engine = new WorkflowEngine();
-var instance = engine.CreateInstance(workflow, null, new Dictionary<string, object>
+// Execute with event store and snapshots
+var eventStore = new InMemoryWorkflowEventStore();
+var snapshotStore = new InMemorySnapshotStore();
+
+var engine = new WorkflowEngine(
+    eventStore: eventStore,
+    snapshotStore: snapshotStore,
+    snapshotPolicy: new EveryNStepsSnapshotPolicy(5));
+
+var instance = engine.CreateInstance(workflow, "order-001", new Dictionary<string, object>
 {
     ["orderId"] = "ORD-12345",
-    ["customerId"] = "CUST-001"
+    ["inStock"] = true
 });
 
 await engine.ExecuteToCompletion(instance);
 
 Console.WriteLine($"Status: {instance.Status}");
 Console.WriteLine($"Log:\n{string.Join("\n", instance.ExecutionLog)}");
-```
 
-## Activity-Specific Methods
-
-In addition to the standard `Activity()` method, there are specialized variants for different transition types:
-
-### ManualActivity()
-
-Adds an activity requiring manual intervention (e.g., approval).
-
-```csharp
-public ActivityWorkflowBuilder ManualActivity(Activity activity, string requiredRole)
-```
-
-**Usage:**
-```csharp
-.ManualActivity(new ApproveRequestActivity(), "manager")
-```
-
----
-
-### TimedActivity()
-
-Adds an activity with a delay before execution.
-
-```csharp
-public ActivityWorkflowBuilder TimedActivity(Activity activity, TimeSpan delay)
-```
-
-**Usage:**
-```csharp
-.TimedActivity(new RetryActivity(), TimeSpan.FromMinutes(5))
-```
-
----
-
-### MessageActivity()
-
-Adds an activity triggered by a message/event.
-
-```csharp
-public ActivityWorkflowBuilder MessageActivity(
-    Activity activity, 
-    string messageType, 
-    string correlationKey)
-```
-
-**Usage:**
-```csharp
-.MessageActivity(new ProcessWebhookActivity(), "PaymentReceived", "orderId")
+// Inspect events
+var events = await eventStore.LoadAsync("order-001");
+Console.WriteLine($"Events: {events.Count}");
 ```
 
 ---
@@ -449,6 +486,4 @@ public ActivityWorkflowBuilder MessageActivity(
 ## See Also
 
 - [Getting Started Guide](GettingStarted.md)
-- [Activity Base Class Documentation](Activity.md)
-- [Workflow Engine Documentation](WorkflowEngine.md)
 - [Example: Parallel REST API Workflow](examples/ParallelRestApiWorkflow.cs)

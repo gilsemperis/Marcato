@@ -65,11 +65,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = activity.Id;
-        if (_net.Transitions.Any(t => t.Id == transId))
-        {
-            transId = $"{activity.Id}_{_transitionCounter++}";
-        }
+        var transId = $"{activity.Id}_{Guid.NewGuid().ToString("N")[..8]}";
 
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -92,7 +88,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_manual";
+        var transId = $"{activity.Id}_manual_{Guid.NewGuid().ToString("N")[..8]}";
         var transition = _net.AddTransition<ManualTransition>(transId);
         transition.RequiredRole = requiredRole;
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -115,7 +111,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_message";
+        var transId = $"{activity.Id}_message_{Guid.NewGuid().ToString("N")[..8]}";
         var transition = _net.AddTransition<MessageTransition>(transId);
         transition.MessageType = messageType;
         transition.CorrelationKey = correlationKey;
@@ -139,7 +135,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_timed";
+        var transId = $"{activity.Id}_timed_{Guid.NewGuid().ToString("N")[..8]}";
         var transition = _net.AddTransition<TimedTransition>(transId);
         transition.Delay = delay;
         _net.AddArc<NormalArc>(_currentOutput, transition);

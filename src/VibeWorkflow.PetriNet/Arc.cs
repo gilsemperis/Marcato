@@ -29,9 +29,19 @@ public abstract class Arc
     public int Weight { get; set; } = 1;
 
     /// <summary>
-    /// String-based condition for serialization (YAML/JSON)
+    /// Reserved for future string-based conditions (YAML/JSON serialization). Not yet implemented — throws on set.
+    /// Use Guard (lambda) instead.
     /// </summary>
-    public string? Condition { get; set; }
+    public string? Condition
+    {
+        get => null;
+        set
+        {
+            if (value != null)
+                throw new NotSupportedException(
+                    $"String-based arc conditions are not yet implemented. Use the Guard property (lambda) instead.");
+        }
+    }
 
     /// <summary>
     /// Lambda-based guard for code-based workflows
@@ -43,7 +53,6 @@ public abstract class Arc
     /// </summary>
     public bool Evaluate(IDictionary<string, object> context)
     {
-        // Prefer lambda guard if provided
         if (Guard != null)
         {
             try
@@ -57,26 +66,7 @@ public abstract class Arc
             }
         }
 
-        // Fall back to string condition
-        if (!string.IsNullOrEmpty(Condition))
-        {
-            return EvaluateStringCondition(Condition, context);
-        }
-
-        // No guard = always true
         return true;
-    }
-
-    /// <summary>
-    /// Evaluate string-based conditions (to be implemented with expression engine)
-    /// </summary>
-    private bool EvaluateStringCondition(string condition, IDictionary<string, object> context)
-    {
-        // TODO: Implement string expression evaluation
-        // For now, throw to indicate this needs implementation
-        throw new NotImplementedException(
-            "String-based arc conditions require expression evaluation engine. " +
-            "Use Guard (lambda) instead for now.");
     }
 
     /// <summary>

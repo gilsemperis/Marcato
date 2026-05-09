@@ -48,10 +48,10 @@ public class Token
     /// </summary>
     public Token Clone()
     {
-        return new Token(Data.TypeName)
-        {
-            Data = { TypeName = Data.TypeName }
-        };
+        var clone = new Token(Data.TypeName);
+        foreach (var key in Data.Keys)
+            clone.Data.SetValue(key, Data.GetValue<object>(key));
+        return clone;
     }
 
     public override string ToString()

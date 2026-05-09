@@ -2,7 +2,7 @@
 
 ## Overview
 
-VibeWorkflow is a .NET workflow engine built on Petri net theory (specifically WF-nets as defined by van der Aalst). It provides a high-level activity-based API for defining and executing workflows with support for sequential, parallel, and conditional execution patterns.
+VibeWorkflow is a .NET workflow engine built on Petri net theory (specifically WF-nets as defined by van der Aalst). It provides a high-level activity-based API for defining and executing workflows with support for sequential, parallel, conditional, and looping execution patterns.
 
 ## Core Concepts
 
@@ -10,31 +10,34 @@ VibeWorkflow is a .NET workflow engine built on Petri net theory (specifically W
 
 Activities are the basic units of work in a workflow. Each activity:
 - Extends the `Activity` base class
-- Implements `Execute()` returning `Task<TokenData>`
-- Has access to workflow context and incoming token data
-- Can log execution details
+- Implements `Execute(IActivityContext context, IToken incomingToken)` returning `Task<TokenData>`
+- Is **stateless** — context and token data arrive as parameters, not injected fields
+- Can be safely shared across concurrent workflow instances
 
 ```csharp
 public class SendEmailActivity : Activity
 {
-    public override async Task<TokenData> Execute()
+    public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
     {
-        var token = GetIncomingToken();
-        var email = token.Data["email"].ToString();
-        
-        Log($"Sending email to {email}");
-        
-        // Perform work
+        var email = incomingToken.Data["email"].ToString();
+
+        Log(context, $"Sending email to {email}");
+
         await SendEmailAsync(email);
-        
-        // Return updated token data
-        var result = new TokenData();
+
+        // Start from a copy of incoming data, then add/overwrite your keys
+        var result = CopyData(incomingToken);
         result.SetValue("emailSent", true);
         result.SetValue("sentAt", DateTime.UtcNow);
         return result;
     }
 }
 ```
+
+**Key helpers available inside `Execute`:**
+
+- `CopyData(incomingToken)` — returns a copy of the incoming token data as a `TokenData` starting point
+- `Log(context, message)` — appends a timestamped entry to the workflow execution log
 
 ### 2. Workflow Definition
 
@@ -55,7 +58,6 @@ Use `WorkflowEngine` to create and execute workflow instances:
 ```csharp
 var engine = new WorkflowEngine();
 
-// Create instance with initial data
 var initialData = new Dictionary<string, object>
 {
     ["orderId"] = "12345",
@@ -63,20 +65,70 @@ var initialData = new Dictionary<string, object>
 };
 
 var instance = engine.CreateInstance(workflow, null, initialData);
-
-// Execute to completion
 await engine.ExecuteToCompletion(instance);
 
-// Check results
 Console.WriteLine($"Status: {instance.Status}");
 Console.WriteLine($"Execution Log:\n{string.Join("\n", instance.ExecutionLog)}");
 ```
 
+### 4. Event Store (Audit Trail & Recovery)
+
+Every lifecycle change is published as a structured event through `IWorkflowEventStore`.
+The ordered event log is both the audit trail and the source of truth for recovery.
+
+```csharp
+var eventStore = new InMemoryWorkflowEventStore();   // swap with KafkaWorkflowEventStore, etc.
+
+var engine = new WorkflowEngine(eventStore: eventStore);
+var instance = engine.CreateInstance(workflow, "order-001", initialData);
+await engine.ExecuteToCompletion(instance);
+
+var events = await eventStore.LoadAsync("order-001");
+// Events: WorkflowStartedEvent, TransitionStartedEvent, TransitionCompletedEvent, ..., WorkflowCompletedEvent
+```
+
+Published event types:
+
+| Event | When |
+| --- | --- |
+| `WorkflowStartedEvent` | Instance created |
+| `TransitionStartedEvent` | Before each activity executes |
+| `TransitionCompletedEvent` | After each activity succeeds |
+| `TransitionFailedEvent` | When an activity throws |
+| `WorkflowCompletedEvent` | Instance reaches sink place |
+| `WorkflowFailedEvent` | Unrecoverable failure or deadlock |
+
+**Recovery:** A `TransitionStarted` with no matching `TransitionCompleted` identifies the crash point. Because activities are idempotent, the transition is safe to re-fire on restart.
+
+### 5. Snapshots
+
+Snapshots capture the full runtime state (marking + variables) so recovery can start from a recent checkpoint instead of replaying the entire event log.
+
+```csharp
+var snapshotStore = new InMemorySnapshotStore();   // swap with RedisSnapshotStore, etc.
+
+var engine = new WorkflowEngine(
+    eventStore: eventStore,
+    snapshotStore: snapshotStore,
+    snapshotPolicy: new EveryNStepsSnapshotPolicy(10));  // snapshot every 10 steps
+
+var instance = engine.CreateInstance(workflow, "order-001", initialData);
+await engine.ExecuteToCompletion(instance);
+```
+
+Built-in snapshot policies:
+
+| Policy | Behaviour |
+| --- | --- |
+| `NeverSnapshotPolicy` | No snapshots (default) |
+| `AlwaysSnapshotPolicy` | After every step |
+| `EveryNStepsSnapshotPolicy(n)` | After every N steps |
+
+Implement `ISnapshotPolicy` for custom logic (e.g. snapshot at decision points, or after elapsed time).
+
 ## Workflow Patterns
 
 ### Sequential Execution
-
-Activities execute one after another:
 
 ```csharp
 var workflow = new ActivityWorkflowBuilder("sequential")
@@ -97,9 +149,11 @@ var workflow = new ActivityWorkflowBuilder("parallel")
         .Branch(b => b.Activity(new FetchPermissions()))
         .Branch(b => b.Activity(new FetchPreferences()))
     )
-    .Activity(new MergeResults())  // Waits for all branches
+    .Activity(new MergeResults())
     .Build();
 ```
+
+**Token merging across branches:** when parallel branches both set the same key, the last branch processed wins. Each branch should only set keys it owns.
 
 ### Conditional Execution (Decision)
 
@@ -139,94 +193,57 @@ var workflow = new ActivityWorkflowBuilder("with-loop")
     .Build();
 ```
 
-**Notes:**
-- Condition is checked before each iteration (may execute zero times)
-- Body can be any activities, decisions, or nested loops
-- Token data from final iteration is passed to next activity
-- Use for iterative processing: retry logic, batching, accumulation
-
-### Complex Patterns
-
-Combine patterns for sophisticated workflows:
-
-```csharp
-var workflow = new ActivityWorkflowBuilder("complex")
-    .Activity(new ReceiveOrder())
-    .Decision("order-type", decision => decision
-        .Then(ctx => IsUrgent(ctx),
-            urgentBranch => urgentBranch
-                .Fork(fork => fork
-                    .Branch(b => b.Activity(new ExpressShipping()))
-                    .Branch(b => b.Activity(new PriorityNotification()))
-                )
-        )
-        .Else(normalBranch => normalBranch
-            .Activity(new StandardProcessing())
-        )
-    )
-    .Activity(new FinalizeOrder())
-    .Build();
-```
-
-## Activity Context
-
-Activities have access to workflow context during execution:
-
-```csharp
-public class MyActivity : Activity
-{
-    public override async Task<TokenData> Execute()
-    {
-        var context = GetContext();
-        
-        // Access workflow-level variables
-        var workflowName = context.WorkflowName;
-        var instanceId = context.WorkflowInstanceId;
-        var variables = context.WorkflowVariables;
-        
-        // Access incoming token data
-        var token = GetIncomingToken();
-        var orderId = token.Data["orderId"];
-        
-        // Log execution
-        Log("Processing order");
-        
-        // Return updated data
-        var result = new TokenData();
-        result.SetValue("processed", true);
-        return result;
-    }
-}
-```
+Condition is checked before each iteration (may execute zero times). Token data from the final iteration flows to the next activity.
 
 ## Token Data Flow
 
-Token data (workflow state) flows through activities:
+Token data (workflow state) flows through activities as `TokenData` key-value payloads. Use `CopyData(incomingToken)` to carry existing data forward, then set only the keys your activity owns:
 
 ```csharp
-// Activity 1: Add data
+// Activity 1: produces userId
 public class ActivityOne : Activity
 {
-    public override async Task<TokenData> Execute()
+    public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
     {
-        var result = new TokenData();
+        var result = CopyData(incomingToken);
         result.SetValue("userId", "user123");
         result.SetValue("timestamp", DateTime.UtcNow);
         return result;
     }
 }
 
-// Activity 2: Read and transform data
+// Activity 2: reads userId, adds processed flag
 public class ActivityTwo : Activity
 {
-    public override async Task<TokenData> Execute()
+    public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
     {
-        var token = GetIncomingToken();
-        var userId = token.Data["userId"];  // From Activity 1
-        
-        // Transform and add more data
-        var result = new TokenData();
-        result.SetValue("userId", userId);
+        var userId = incomingToken.Data["userId"];
+        Log(context, $"Processing user {userId}");
+
+        var result = CopyData(incomingToken);  // carries userId and timestamp forward
+        result.SetValue("processed", true);
+        return result;
+    }
+}
+```
+
+## Activity Context
+
+`IActivityContext` provides access to workflow-level metadata:
+
+```csharp
+public class MyActivity : Activity
+{
+    public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
+    {
+        var workflowName = context.WorkflowName;
+        var instanceId   = context.WorkflowInstanceId;
+        var variables    = context.WorkflowVariables;   // shared mutable workflow variables
+        var services     = context.ServiceProvider;     // optional DI
+
+        Log(context, "Processing");
+
+        var result = CopyData(incomingToken);
         result.SetValue("processed", true);
         return result;
     }
@@ -240,27 +257,22 @@ Workflow execution stops on activity failure:
 ```csharp
 public class RiskyActivity : Activity
 {
-    public override async Task<TokenData> Execute()
+    public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
     {
         try
         {
             await PerformRiskyOperation();
-            
-            var result = new TokenData();
+            var result = CopyData(incomingToken);
             result.SetValue("success", true);
             return result;
         }
         catch (Exception ex)
         {
-            Log($"ERROR: {ex.Message}");
-            throw;  // Workflow will stop with Failed status
+            Log(context, $"ERROR: {ex.Message}");
+            throw;  // engine catches this, sets instance.Status = Failed, publishes TransitionFailedEvent
         }
     }
 }
-
-// In execution:
-var instance = engine.CreateInstance(workflow);
-await engine.ExecuteToCompletion(instance);
 
 if (instance.Status == WorkflowInstanceStatus.Failed)
 {
@@ -270,15 +282,12 @@ if (instance.Status == WorkflowInstanceStatus.Failed)
 
 ## Best Practices
 
-1. **Activity Granularity**: Keep activities focused on a single responsibility
-2. **Immutable Token Data**: Each activity creates new TokenData rather than modifying incoming data
-3. **Logging**: Use `Log()` method for execution tracing
-4. **Error Messages**: Provide clear error messages when throwing exceptions
-5. **Activity IDs**: Set meaningful IDs for activities with multiple instances:
-   ```csharp
-   var step1 = new LogActivity("step-1") { Id = "step-1" };
-   var step2 = new LogActivity("step-2") { Id = "step-2" };
-   ```
+1. **Stateless activities** — never store per-execution state in fields; use the `context` and `incomingToken` parameters
+2. **Own your keys** — each activity should set only the token data keys it produces; use `CopyData` to carry the rest forward unchanged
+3. **Idempotency** — design activities so re-running them on recovery produces the same result
+4. **Log meaningfully** — use `Log(context, message)` for execution tracing; messages appear in `instance.ExecutionLog` and in `TransitionCompletedEvent.OutputData`
+5. **Event store in production** — wire up a durable `IWorkflowEventStore` (Kafka, SQL) for audit and recovery; `InMemoryWorkflowEventStore` is for tests only
+6. **Snapshot policy** — choose `EveryNStepsSnapshotPolicy` for long-running workflows to bound recovery replay time
 
 ## Next Steps
 

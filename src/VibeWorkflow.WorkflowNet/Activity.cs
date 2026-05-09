@@ -10,29 +10,10 @@ namespace VibeWorkflow.WorkflowNet;
 /// </summary>
 public interface IActivityContext
 {
-    /// <summary>
-    /// Unique identifier for the workflow instance
-    /// </summary>
     string WorkflowInstanceId { get; }
-
-    /// <summary>
-    /// Name of the workflow
-    /// </summary>
     string? WorkflowName { get; }
-
-    /// <summary>
-    /// Shared workflow variables accessible to all activities
-    /// </summary>
     IDictionary<string, object> WorkflowVariables { get; }
-
-    /// <summary>
-    /// Service provider for dependency injection
-    /// </summary>
     IServiceProvider ServiceProvider { get; }
-
-    /// <summary>
-    /// Log entries created during workflow execution
-    /// </summary>
     IList<string> ExecutionLog { get; }
 }
 
@@ -41,22 +22,28 @@ public interface IActivityContext
 /// </summary>
 public interface IToken
 {
-    /// <summary>
-    /// Data payload of the token
-    /// </summary>
     IDictionary<string, object> Data { get; }
 }
 
 /// <summary>
-/// Base class for workflow activities
-/// Each activity represents a unit of work in a workflow
+/// Base class for workflow activities.
+///
+/// Activities are stateless — all per-execution data arrives via parameters.
+/// This means the same Activity instance can be safely shared across concurrent
+/// workflow instances; no cloning is required.
+///
+/// Implement Execute(context, incomingToken) and return a TokenData containing
+/// the output data for downstream activities. Use CopyData(incomingToken) as a
+/// starting point to carry existing keys forward, then set only the keys you own.
 /// </summary>
 public abstract class Activity
 {
     private string? _id;
 
     /// <summary>
-    /// Unique identifier for this activity instance (defaults to class name)
+    /// Unique identifier for this activity instance (defaults to class name).
+    /// The workflow engine appends a GUID suffix to transition IDs to prevent
+    /// collisions when the same activity type appears multiple times in a workflow.
     /// </summary>
     public string Id
     {
@@ -64,59 +51,33 @@ public abstract class Activity
         set => _id = value;
     }
 
-    /// <summary>
-    /// Activity type (class name)
-    /// </summary>
     public string ActivityType => GetType().Name;
 
-    /// <summary>
-    /// Display name for this activity
-    /// </summary>
     public virtual string? DisplayName => null;
 
     /// <summary>
-    /// Activity execution context (injected by workflow engine)
+    /// Execute this activity and return updated token data.
+    /// Both parameters are always non-null when called by the engine.
     /// </summary>
-    internal IActivityContext? Context { get; set; }
+    public abstract Task<TokenData> Execute(IActivityContext context, IToken incomingToken);
 
     /// <summary>
-    /// Incoming token with data from previous activity (injected by workflow engine)
+    /// Return a copy of the incoming token's data as a starting point for the result.
+    /// Set only the keys this activity owns on top of the returned copy.
     /// </summary>
-    internal IToken? IncomingToken { get; set; }
-
-    /// <summary>
-    /// Execute this activity and return updated token data
-    /// </summary>
-    public abstract Task<TokenData> Execute();
-
-    /// <summary>
-    /// Get the current activity context
-    /// </summary>
-    protected IActivityContext GetContext()
+    protected static TokenData CopyData(IToken incomingToken)
     {
-        if (Context == null)
-            throw new InvalidOperationException(
-                "Activity context not available. Activity must be executed by WorkflowEngine.");
-        return Context;
+        var result = new TokenData();
+        foreach (var kvp in incomingToken.Data)
+            result.SetValue(kvp.Key, kvp.Value);
+        return result;
     }
 
     /// <summary>
-    /// Get the incoming token
+    /// Append a timestamped message to the workflow execution log.
     /// </summary>
-    protected IToken GetIncomingToken()
+    protected void Log(IActivityContext context, string message)
     {
-        if (IncomingToken == null)
-            throw new InvalidOperationException(
-                "Incoming token not available. Activity must be executed by WorkflowEngine.");
-        return IncomingToken;
-    }
-
-    /// <summary>
-    /// Log a message during activity execution
-    /// </summary>
-    protected void Log(string message)
-    {
-        var context = GetContext();
         var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff");
         context.ExecutionLog.Add($"[{timestamp}] {Id}: {message}");
     }
