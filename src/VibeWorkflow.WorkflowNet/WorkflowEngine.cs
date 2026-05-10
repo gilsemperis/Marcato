@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using VibeWorkflow.PetriNet;
 
 namespace VibeWorkflow.WorkflowNet;
@@ -48,6 +50,10 @@ public class WorkflowEngine
     private readonly IWorkflowEventStore _eventStore;
     private readonly ISnapshotStore _snapshotStore;
     private readonly ISnapshotPolicy _snapshotPolicy;
+    private readonly ILoggerFactory _loggerFactory;
+    private readonly ILogger _logger;
+    // Guards Place.AddToken during concurrent token production
+    private readonly object _tokenLock = new();
 
     public WorkflowEngine(
         IServiceProvider? serviceProvider = null,
@@ -59,6 +65,9 @@ public class WorkflowEngine
         _eventStore = eventStore ?? NullWorkflowEventStore.Instance;
         _snapshotStore = snapshotStore ?? NullSnapshotStore.Instance;
         _snapshotPolicy = snapshotPolicy ?? NeverSnapshotPolicy.Instance;
+        _loggerFactory = _serviceProvider.GetService(typeof(ILoggerFactory)) as ILoggerFactory
+            ?? NullLoggerFactory.Instance;
+        _logger = _loggerFactory.CreateLogger<WorkflowEngine>();
     }
 
     /// <summary>
@@ -100,7 +109,7 @@ public class WorkflowEngine
             sourcePlace.AddToken(token);
         }
 
-        instance.Log($"Workflow instance created: {id}");
+        _logger.LogDebug("Workflow instance created: {InstanceId}", id);
 
         var startEvent = new WorkflowStartedEvent
         {
@@ -116,8 +125,8 @@ public class WorkflowEngine
     }
 
     /// <summary>
-    /// Fire one enabled transition. Returns true if a transition fired, false if the
-    /// workflow is complete or has deadlocked.
+    /// Fire all currently-enabled transitions concurrently (one round of the Petri net step rule).
+    /// Returns true if at least one transition fired, false if the workflow is complete or deadlocked.
     /// </summary>
     public async Task<bool> StepInstance(WorkflowInstance instance)
     {
@@ -131,7 +140,7 @@ public class WorkflowEngine
         {
             instance.Status = WorkflowInstanceStatus.Completed;
             instance.CompletedAt = DateTime.UtcNow;
-            instance.Log("Workflow completed");
+            _logger.LogInformation("Workflow completed: {InstanceId}", instance.Id);
             return false;
         }
 
@@ -144,12 +153,52 @@ public class WorkflowEngine
             var deadlock = new InvalidOperationException(
                 "No enabled transitions and workflow is not complete (deadlock)");
             instance.Error = deadlock;
-            instance.Log($"ERROR: {deadlock.Message}");
+            _logger.LogWarning("Deadlock in workflow {InstanceId}: {Message}", instance.Id, deadlock.Message);
             return false;
         }
 
-        var transition = enabledTransitions.First();
-        return await ExecuteTransition(instance, transition);
+        // ===== VAN DER AALST STEP RULE — maximal concurrent firing =====
+        // Reserve (consume input tokens) for ALL enabled transitions synchronously before
+        // launching any async work. This is the conflict-resolution gate: if two transitions
+        // compete for the same token (XOR-conflict), the first reservation wins and the
+        // second TryReserve call finds the place empty and returns null.
+        var reserved = enabledTransitions
+            .Select(t => TryReserveTransition(instance, t))
+            .Where(r => r != null)
+            .Cast<ReservedTransition>()
+            .ToList();
+
+        if (!reserved.Any()) return false;
+
+        // Execute all reserved transitions concurrently.
+        // Each task publishes its own TransitionStarted/Completed/Failed events.
+        var tasks = reserved.Select(r => ExecuteReservedTransitionAsync(instance, r)).ToList();
+        try
+        {
+            await Task.WhenAll(tasks);
+        }
+        catch
+        {
+            // TransitionFailedEvent already published inside each failing task.
+            var firstEx = tasks
+                .Where(t => t.IsFaulted)
+                .Select(t => t.Exception?.InnerExceptions.FirstOrDefault())
+                .FirstOrDefault(e => e != null);
+
+            instance.Status = WorkflowInstanceStatus.Failed;
+            instance.Error = firstEx;
+
+            await _eventStore.AppendAsync(new WorkflowFailedEvent
+            {
+                WorkflowInstanceId = instance.Id,
+                WorkflowName = instance.Workflow.Name ?? string.Empty,
+                ErrorMessage = firstEx?.Message ?? "Unknown error",
+                ErrorType = firstEx?.GetType().Name ?? "Exception"
+            });
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -159,52 +208,36 @@ public class WorkflowEngine
     {
         if (instance == null) throw new ArgumentNullException(nameof(instance));
 
-        int stepsExecuted = 0;
+        int roundsExecuted = 0;
         int stepsSinceSnapshot = 0;
         long lastEventSequence = 0;
 
-        while (stepsExecuted < maxSteps && !instance.IsComplete)
+        while (roundsExecuted < maxSteps &&
+               !instance.IsComplete &&
+               instance.Status is WorkflowInstanceStatus.Pending or WorkflowInstanceStatus.Running)
         {
-            try
+            var stepped = await StepInstance(instance);
+            if (!stepped) break;
+
+            roundsExecuted++;
+            stepsSinceSnapshot++;
+
+            if (_snapshotPolicy.ShouldSnapshot(instance, stepsSinceSnapshot))
             {
-                var stepped = await StepInstance(instance);
-                if (!stepped) break;
-
-                stepsExecuted++;
-                stepsSinceSnapshot++;
-
-                if (_snapshotPolicy.ShouldSnapshot(instance, stepsSinceSnapshot))
-                {
-                    var snapshot = SnapshotHelper.Capture(instance, lastEventSequence);
-                    await _snapshotStore.SaveAsync(snapshot);
-                    stepsSinceSnapshot = 0;
-                }
-            }
-            catch (Exception ex)
-            {
-                instance.Status = WorkflowInstanceStatus.Failed;
-                instance.Error = ex;
-                instance.Log($"ERROR: {ex.Message}");
-
-                await _eventStore.AppendAsync(new WorkflowFailedEvent
-                {
-                    WorkflowInstanceId = instance.Id,
-                    WorkflowName = instance.Workflow.Name ?? string.Empty,
-                    ErrorMessage = ex.Message,
-                    ErrorType = ex.GetType().Name
-                });
-                break;
+                var snapshot = SnapshotHelper.Capture(instance, lastEventSequence);
+                await _snapshotStore.SaveAsync(snapshot);
+                stepsSinceSnapshot = 0;
             }
         }
 
-        if (stepsExecuted >= maxSteps && !instance.IsComplete)
-            instance.Log($"Max steps ({maxSteps}) reached before completion");
+        if (roundsExecuted >= maxSteps && !instance.IsComplete)
+            _logger.LogWarning("Max rounds ({MaxSteps}) reached before completion for {InstanceId}", maxSteps, instance.Id);
 
         if (instance.Status == WorkflowInstanceStatus.Running && instance.IsComplete)
         {
             instance.Status = WorkflowInstanceStatus.Completed;
             instance.CompletedAt = DateTime.UtcNow;
-            instance.Log("Workflow completed");
+            _logger.LogInformation("Workflow completed: {InstanceId}", instance.Id);
 
             await _eventStore.AppendAsync(new WorkflowCompletedEvent
             {
@@ -216,21 +249,33 @@ public class WorkflowEngine
         return instance;
     }
 
-    private async Task<bool> ExecuteTransition(WorkflowInstance instance, Transition transition)
+    // Holds everything needed to execute a transition after input tokens are reserved.
+    private sealed record ReservedTransition(
+        Transition Transition,
+        Activity Activity,
+        List<(Arc Arc, Place Place, List<PetriNet.Token> Tokens)> InputSlots,
+        TokenData MergedInputData);
+
+    /// <summary>
+    /// Synchronously check whether a transition is enabled, then atomically consume its input
+    /// tokens. Returns null if the transition cannot fire (not enabled, guard false, etc.).
+    /// Must be called on the engine thread before any concurrent tasks are launched.
+    /// </summary>
+    private ReservedTransition? TryReserveTransition(WorkflowInstance instance, Transition transition)
     {
         var activity = instance.Workflow.GetTransitionActivity(transition.Id);
         if (activity == null)
         {
-            instance.Log($"ERROR: No activity registered for transition {transition.Id}");
-            return false;
+            _logger.LogError("No activity registered for transition {TransitionId}", transition.Id);
+            return null;
         }
 
         // ===== VAN DER AALST TRANSITION ENABLING (Definition 1, Section 3.1) =====
         var incomingArcs = transition.IncomingArcs.ToList();
         if (!incomingArcs.Any())
         {
-            instance.Log($"Transition {transition.Id} has no input arcs");
-            return false;
+            _logger.LogWarning("Transition {TransitionId} has no input arcs", transition.Id);
+            return null;
         }
 
         var inputSlots = new List<(Arc Arc, Place Place, List<PetriNet.Token> Tokens)>();
@@ -238,8 +283,8 @@ public class WorkflowEngine
         {
             if (arc.Source is not Place inputPlace)
             {
-                instance.Log($"Transition {transition.Id} has incoming arc from non-place: {arc.Source.Id}");
-                return false;
+                _logger.LogError("Transition {TransitionId} has incoming arc from non-place: {SourceId}", transition.Id, arc.Source.Id);
+                return null;
             }
 
             if (arc is InhibitorArc)
@@ -250,16 +295,16 @@ public class WorkflowEngine
 
             if (!arc.CanTransfer(inputPlace))
             {
-                instance.Log($"Input place {inputPlace.Id} does not satisfy arc requirements for {transition.Id}");
-                return false;
+                _logger.LogDebug("Input place {PlaceId} does not satisfy arc requirements for {TransitionId}", inputPlace.Id, transition.Id);
+                return null;
             }
 
             var tokenCount = arc.Weight;
             var selectedTokens = inputPlace.Tokens.Take(tokenCount).ToList();
             if (selectedTokens.Count < tokenCount)
             {
-                instance.Log($"Input place {inputPlace.Id} lacks required tokens for {transition.Id}");
-                return false;
+                _logger.LogDebug("Input place {PlaceId} lacks required tokens for {TransitionId}", inputPlace.Id, transition.Id);
+                return null;
             }
 
             inputSlots.Add((arc, inputPlace, selectedTokens));
@@ -267,26 +312,53 @@ public class WorkflowEngine
 
         // ===== VAN DER AALST GUARD CONDITIONS =====
         var mergedInputData = MergeInputData(inputSlots.SelectMany(s => s.Tokens));
-        var contextData = ToDictionary(mergedInputData);
-        if (!transition.Guard(contextData))
+        if (!transition.Guard(ToDictionary(mergedInputData)))
         {
-            instance.Log($"Transition guard evaluated false: {transition.Id}");
-            return false;
+            _logger.LogDebug("Transition guard evaluated false: {TransitionId}", transition.Id);
+            return null;
         }
+
+        // ===== TOKEN RESERVATION — consume input tokens before launching the async task =====
+        // This is the XOR-conflict resolution gate: if two transitions compete for the same token,
+        // whichever is reserved first wins; the other's TryReserve will find the place empty.
+        foreach (var (arc, place, tokens) in inputSlots)
+        {
+            if (arc is NormalArc)
+            {
+                foreach (var token in tokens) place.RemoveToken(token);
+            }
+            else if (arc is ResetArc)
+            {
+                place.Clear();
+            }
+            // ReadArc and InhibitorArc do not consume tokens
+        }
+
+        return new ReservedTransition(transition, activity, inputSlots, mergedInputData);
+    }
+
+    /// <summary>
+    /// Execute a reserved transition asynchronously. Input tokens are already consumed.
+    /// Publishes TransitionStarted, then TransitionCompleted or TransitionFailed, and places
+    /// output tokens in downstream places. Throws on activity failure so Task.WhenAll aggregates it.
+    /// </summary>
+    private async Task ExecuteReservedTransitionAsync(WorkflowInstance instance, ReservedTransition reserved)
+    {
+        var (transition, activity, _, mergedInputData) = reserved;
 
         var inputToken = new PetriNet.Token();
         foreach (var key in mergedInputData.Keys)
             inputToken.Data.SetValue(key, mergedInputData.GetValue<object>(key));
 
+        var activityLogger = _loggerFactory.CreateLogger(activity.ActivityType);
         var context = new ActivityContext(
             instance.Id,
             instance.Workflow.Name,
             instance.Variables,
             _serviceProvider,
-            instance.ExecutionLog);
+            activityLogger);
 
         var tokenAdapter = new TokenAdapter(inputToken);
-        var inputDataSnapshot = ToDictionary(mergedInputData);
 
         // Publish TransitionStarted before executing — on recovery a started-but-not-completed
         // transition identifies the crash point and is safe to re-fire (activities are idempotent).
@@ -297,18 +369,17 @@ public class WorkflowEngine
             TransitionId = transition.Id,
             ActivityId = activity.Id,
             ActivityType = activity.ActivityType,
-            InputData = inputDataSnapshot
+            InputData = ToDictionary(mergedInputData)
         });
 
-        instance.Log($"Executing activity: {activity.Id}");
-
+        _logger.LogDebug("Executing activity: {ActivityId}", activity.Id);
         var startedAt = DateTime.UtcNow;
         TokenData resultData;
 
         try
         {
             // ===== ACTIVITY EXECUTION =====
-            // Activities receive context and token as parameters — no instance state is mutated.
+            // Activities receive context and token as parameters — stateless, safe to run concurrently.
             resultData = await activity.Execute(context, tokenAdapter)
                 ?? throw new InvalidOperationException(
                     $"Activity '{activity.Id}' ({activity.ActivityType}) returned null from Execute(). " +
@@ -317,7 +388,7 @@ public class WorkflowEngine
         catch (Exception ex)
         {
             var duration = DateTime.UtcNow - startedAt;
-            instance.Log($"ERROR executing transition {transition.Id}: {ex.Message}");
+            _logger.LogError(ex, "Error executing transition {TransitionId}: {Message}", transition.Id, ex.Message);
 
             await _eventStore.AppendAsync(new TransitionFailedEvent
             {
@@ -333,46 +404,34 @@ public class WorkflowEngine
             throw;
         }
 
-        // ===== VAN DER AALST TRANSITION FIRING — token consumption =====
-        foreach (var slot in inputSlots)
-        {
-            if (slot.Arc is NormalArc)
-            {
-                foreach (var token in slot.Tokens)
-                    slot.Place.RemoveToken(token);
-            }
-            else if (slot.Arc is ResetArc)
-            {
-                slot.Place.Clear();
-            }
-            // ReadArc and InhibitorArc do not consume tokens
-        }
-
         // ===== VAN DER AALST TRANSITION FIRING — token production =====
+        // Lock guards against concurrent writes to shared Place lists from parallel tasks.
+        // In well-formed WF-nets each transition's output places are exclusive within a round,
+        // so contention is minimal in practice.
         var outgoingArcs = transition.OutgoingArcs.ToList();
         if (outgoingArcs.Any())
         {
-            foreach (var arc in outgoingArcs)
+            lock (_tokenLock)
             {
-                if (!arc.Evaluate(ToDictionary(resultData)))
-                    continue;
-
-                if (arc.Target is Place outputPlace)
+                foreach (var arc in outgoingArcs)
                 {
-                    for (int i = 0; i < arc.Weight; i++)
+                    if (!arc.Evaluate(ToDictionary(resultData))) continue;
+
+                    if (arc.Target is Place outputPlace)
                     {
-                        var outputToken = new PetriNet.Token();
-                        foreach (var key in resultData.Keys)
-                            outputToken.Data.SetValue(key, resultData.GetValue<object>(key));
-                        outputPlace.AddToken(outputToken);
+                        for (int i = 0; i < arc.Weight; i++)
+                        {
+                            var outputToken = new PetriNet.Token();
+                            foreach (var key in resultData.Keys)
+                                outputToken.Data.SetValue(key, resultData.GetValue<object>(key));
+                            outputPlace.AddToken(outputToken);
+                        }
                     }
                 }
             }
         }
 
         var completedAt = DateTime.UtcNow;
-        var outputDataSnapshot = ToDictionary(resultData);
-
         await _eventStore.AppendAsync(new TransitionCompletedEvent
         {
             WorkflowInstanceId = instance.Id,
@@ -380,12 +439,11 @@ public class WorkflowEngine
             TransitionId = transition.Id,
             ActivityId = activity.Id,
             ActivityType = activity.ActivityType,
-            OutputData = outputDataSnapshot,
+            OutputData = ToDictionary(resultData),
             Duration = completedAt - startedAt
         });
 
-        instance.Log($"Activity completed: {activity.Id}");
-        return true;
+        _logger.LogDebug("Activity completed: {ActivityId}", activity.Id);
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────

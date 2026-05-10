@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using PaymentRiskAssessment;
 using VibeWorkflow.WorkflowNet;
 
@@ -88,24 +89,29 @@ static async Task RunScenario(
     Console.WriteLine($"│  {description}");
     Console.WriteLine("│");
 
+    var logMessages = new List<string>();
+    var loggerFactory = new ScenarioLoggerFactory(logMessages);
+    var serviceProvider = new ScenarioServiceProvider(loggerFactory);
+
     var workflow = BuildWorkflow(riskLevel, mfaApproveOn);
     var eventStore = new InMemoryWorkflowEventStore();
-    var engine = new WorkflowEngine(eventStore: eventStore);
-    var instance = engine.CreateInstance(workflow, request["transactionId"].ToString(), request);
+    var engine = new WorkflowEngine(serviceProvider: serviceProvider, eventStore: eventStore);
+    var instanceId = request["transactionId"].ToString()!;
+    var instance = engine.CreateInstance(workflow, instanceId, request);
 
     var sw = Stopwatch.StartNew();
     await engine.ExecuteToCompletion(instance);
     sw.Stop();
 
-    // Print filtered execution log (skip internal engine bookkeeping lines)
-    foreach (var entry in instance.ExecutionLog.Where(IsActivityEntry))
+    // Print activity log messages
+    foreach (var entry in logMessages)
         Console.WriteLine($"│  {entry}");
 
     // Outcome summary
     Console.WriteLine("│");
-    var statusLine = BuildOutcomeLine(instance, request);
+    var statusLine = BuildOutcomeLine(instance, eventStore, instanceId);
     Console.WriteLine($"│  {statusLine}");
-    Console.WriteLine($"│  Elapsed: {sw.ElapsedMilliseconds} ms   Steps: {CountSteps(eventStore, request["transactionId"].ToString()!)}");
+    Console.WriteLine($"│  Elapsed: {sw.ElapsedMilliseconds} ms   Steps: {CountSteps(eventStore, instanceId)}");
     Console.WriteLine($"└{"─".PadRight(65, '─')}");
 }
 
@@ -123,30 +129,31 @@ static WorkflowNet BuildWorkflow(RiskLevel level, int mfaApproveOn)
     ).Build();
 }
 
-static bool IsActivityEntry(string entry) =>
-    // Exclude the engine's own bookkeeping log lines
-    !entry.Contains("Workflow instance created") &&
-    !entry.Contains("Executing activity:") &&
-    !entry.Contains("Activity completed:") &&
-    !entry.Contains("Workflow completed");
-
-static string BuildOutcomeLine(VibeWorkflow.WorkflowNet.WorkflowInstance instance, Dictionary<string, object> _)
+static string BuildOutcomeLine(
+    VibeWorkflow.WorkflowNet.WorkflowInstance instance,
+    InMemoryWorkflowEventStore eventStore,
+    string instanceId)
 {
-    var log = string.Join(" ", instance.ExecutionLog);
-
     if (instance.Status == VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.Failed)
         return $"Result: FAILED — {instance.Error?.Message}";
 
-    bool approved = log.Contains("Approved — AUTH-") || log.Contains("Gateway response: Approved");
-    bool declined = log.Contains("Declining transaction");
-    bool stepUp   = log.Contains("step-up auth verified");
-    bool review   = log.Contains("Queued for async fraud review");
+    var events = eventStore.LoadAsync(instanceId).GetAwaiter().GetResult();
+    var transitions = events.OfType<VibeWorkflow.WorkflowNet.TransitionCompletedEvent>().ToList();
 
-    if (approved && stepUp)  return "Result: APPROVED  (step-up MFA verified)";
-    if (approved && review)  return "Result: APPROVED  (queued for async fraud review)";
-    if (approved)            return "Result: APPROVED  (low-risk fast path)";
-    if (declined)            return "Result: DECLINED";
-    return                          "Result: UNKNOWN";
+    var finalOutput = transitions
+        .LastOrDefault(e => e.OutputData.ContainsKey("transactionStatus"))?.OutputData;
+    var status = finalOutput?.GetValueOrDefault("transactionStatus")?.ToString();
+
+    bool stepUp = transitions.Any(e =>
+        e.OutputData.TryGetValue("stepUpAuthUsed", out var v) && v is true);
+    bool asyncReview = transitions.Any(e =>
+        e.ActivityType == nameof(QueueAsyncReviewActivity));
+
+    if (status == "Approved" && stepUp)       return "Result: APPROVED  (step-up MFA verified)";
+    if (status == "Approved" && asyncReview)  return "Result: APPROVED  (queued for async fraud review)";
+    if (status == "Approved")                 return "Result: APPROVED  (low-risk fast path)";
+    if (status == "Declined")                 return "Result: DECLINED";
+    return                                           "Result: UNKNOWN";
 }
 
 static int CountSteps(InMemoryWorkflowEventStore store, string instanceId)
@@ -193,4 +200,35 @@ static void PrintStateMachineComparison()
     Console.WriteLine("│                                                                      │");
     Console.WriteLine("└──────────────────────────────────────────────────────────────────────┘");
     Console.WriteLine();
+}
+
+// ── Logging infrastructure ────────────────────────────────────────────────────
+
+file class ScenarioLoggerFactory(List<string> messages) : ILoggerFactory
+{
+    public void AddProvider(ILoggerProvider provider) { }
+    public ILogger CreateLogger(string categoryName) => new ScenarioLogger(messages);
+    public void Dispose() { }
+}
+
+file class ScenarioLogger(List<string> messages) : ILogger
+{
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Information;
+    public void Log<TState>(
+        LogLevel logLevel,
+        EventId eventId,
+        TState state,
+        Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        if (logLevel >= LogLevel.Information)
+            messages.Add(formatter(state, exception));
+    }
+}
+
+file class ScenarioServiceProvider(ILoggerFactory loggerFactory) : IServiceProvider
+{
+    public object? GetService(Type serviceType) =>
+        serviceType == typeof(ILoggerFactory) ? loggerFactory : null;
 }

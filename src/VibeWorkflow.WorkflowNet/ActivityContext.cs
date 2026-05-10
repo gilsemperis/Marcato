@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Microsoft.Extensions.Logging;
 using VibeWorkflow.PetriNet;
 
 namespace VibeWorkflow.WorkflowNet;
@@ -17,20 +18,20 @@ public class ActivityContext : IActivityContext
 
     public IServiceProvider ServiceProvider { get; init; }
 
-    public IList<string> ExecutionLog { get; init; }
+    public ILogger Logger { get; init; }
 
     public ActivityContext(
         string workflowInstanceId,
         string? workflowName,
         IDictionary<string, object> workflowVariables,
         IServiceProvider serviceProvider,
-        IList<string> executionLog)
+        ILogger logger)
     {
         WorkflowInstanceId = workflowInstanceId ?? throw new ArgumentNullException(nameof(workflowInstanceId));
         WorkflowName = workflowName;
         WorkflowVariables = workflowVariables ?? throw new ArgumentNullException(nameof(workflowVariables));
         ServiceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
-        ExecutionLog = executionLog ?? throw new ArgumentNullException(nameof(executionLog));
+        Logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 }
 

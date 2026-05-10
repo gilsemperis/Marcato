@@ -10,6 +10,12 @@ namespace VibeWorkflow.WorkflowNet.Tests;
 /// </summary>
 public class RepeatWorkflowBuilderTests
 {
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    {
+        var store = new InMemoryWorkflowEventStore();
+        return (new WorkflowEngine(eventStore: store), store);
+    }
+
     #region Basic Iteration Tests
 
     [Fact]
@@ -30,21 +36,20 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "repeat-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var iterationCount = completed.ExecutionLog
-            .Count(l => l.Contains("loop-iteration: Executing: loop-iteration"));
-        iterationCount.Should().Be(3);
+        var events = await store.LoadAsync("repeat-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
 
-        var logList = completed.ExecutionLog.ToList();
-        var lastIterationIndex = logList.FindLastIndex(l => l.Contains("loop-iteration"));
-        var afterLoopIndex = logList.FindIndex(l => l.Contains("after-loop"));
-        lastIterationIndex.Should().BeLessThan(afterLoopIndex);
+        transitions.Count(e => e.ActivityId == "loop-iteration").Should().Be(3);
+
+        var lastIterSeq = transitions.Where(e => e.ActivityId == "loop-iteration").Max(e => e.SequenceNumber);
+        var afterLoopSeq = transitions.First(e => e.ActivityId == "after-loop").SequenceNumber;
+        lastIterSeq.Should().BeLessThan(afterLoopSeq);
     }
 
     [Fact]
@@ -63,16 +68,16 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "zero-repeat-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().NotContain("should-not-run");
-        log.Should().Contain("after-loop: Executing: after-loop");
+        var events = await store.LoadAsync("zero-repeat-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Should().NotContain(e => e.ActivityId == "should-not-run");
+        transitions.Should().Contain(e => e.ActivityId == "after-loop");
     }
 
     [Fact]
@@ -92,16 +97,17 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "data-repeat-001",
             new Dictionary<string, object> { { "sum", 0 } });
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var sumCount = completed.ExecutionLog.Count(l => l.Contains("Adding 10 to sum"));
-        sumCount.Should().Be(3);
+        var events = await store.LoadAsync("data-repeat-001");
+        events.OfType<TransitionCompletedEvent>()
+            .Count(e => e.ActivityId == "add-10")
+            .Should().Be(3);
     }
 
     #endregion
@@ -135,27 +141,25 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "decision-repeat-001",
             new Dictionary<string, object> { { "loopMode", true }, { "counter", 0 } });
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().Contain("enter-loop-branch");
-        log.Should().Contain("loop-body");
-        log.Should().Contain("exit-loop-branch");
-        log.Should().NotContain("skip-loop-branch");
+        var events = await store.LoadAsync("decision-repeat-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Should().Contain(e => e.ActivityId == "enter-loop-branch");
+        transitions.Should().Contain(e => e.ActivityId == "loop-body");
+        transitions.Should().Contain(e => e.ActivityId == "exit-loop-branch");
+        transitions.Should().NotContain(e => e.ActivityId == "skip-loop-branch");
 
-        var logList = completed.ExecutionLog.ToList();
-        var enterIndex = logList.FindIndex(l => l.Contains("enter-loop-branch"));
-        var loopIndex = logList.FindIndex(l => l.Contains("loop-body"));
-        var exitIndex = logList.FindIndex(l => l.Contains("exit-loop-branch"));
-
-        enterIndex.Should().BeLessThan(loopIndex);
-        loopIndex.Should().BeLessThan(exitIndex);
+        var enterSeq = transitions.First(e => e.ActivityId == "enter-loop-branch").SequenceNumber;
+        var loopSeq  = transitions.First(e => e.ActivityId == "loop-body").SequenceNumber;
+        var exitSeq  = transitions.First(e => e.ActivityId == "exit-loop-branch").SequenceNumber;
+        enterSeq.Should().BeLessThan(loopSeq);
+        loopSeq.Should().BeLessThan(exitSeq);
     }
 
     [Fact]
@@ -185,18 +189,18 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "decision-repeat-else-001",
             new Dictionary<string, object> { { "loopMode", false }, { "counter", 0 } });
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().NotContain("enter-loop-branch");
-        log.Should().NotContain("loop-body");
-        log.Should().Contain("skip-loop-branch");
+        var events = await store.LoadAsync("decision-repeat-else-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Should().NotContain(e => e.ActivityId == "enter-loop-branch");
+        transitions.Should().NotContain(e => e.ActivityId == "loop-body");
+        transitions.Should().Contain(e => e.ActivityId == "skip-loop-branch");
     }
 
     #endregion
@@ -228,24 +232,17 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "iterate-decision-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var iterationStartCount = completed.ExecutionLog
-            .Count(l => l.Contains("iteration-start: Executing: iteration-start"));
-        iterationStartCount.Should().Be(3);
-
-        var counterOneCount = completed.ExecutionLog
-            .Count(l => l.Contains("counter-is-one: Executing: counter-is-one"));
-        counterOneCount.Should().Be(1);
-
-        var counterNotOneCount = completed.ExecutionLog
-            .Count(l => l.Contains("counter-not-one: Executing: counter-not-one"));
-        counterNotOneCount.Should().Be(2);
+        var events = await store.LoadAsync("iterate-decision-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Count(e => e.ActivityId == "iteration-start").Should().Be(3);
+        transitions.Count(e => e.ActivityId == "counter-is-one").Should().Be(1);
+        transitions.Count(e => e.ActivityId == "counter-not-one").Should().Be(2);
     }
 
     #endregion
@@ -275,28 +272,25 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "iterate-fork-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var taskACount = completed.ExecutionLog.Count(l => l.Contains("parallel-task-a: Executing: parallel-task-a"));
-        var taskBCount = completed.ExecutionLog.Count(l => l.Contains("parallel-task-b: Executing: parallel-task-b"));
-        taskACount.Should().Be(2);
-        taskBCount.Should().Be(2);
+        var events = await store.LoadAsync("iterate-fork-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Count(e => e.ActivityId == "parallel-task-a").Should().Be(2);
+        transitions.Count(e => e.ActivityId == "parallel-task-b").Should().Be(2);
 
-        var logList = completed.ExecutionLog.ToList();
-        var firstIterStart = logList.FindIndex(l => l.Contains("iteration-start"));
-        var firstIterTaskA = logList.FindIndex(firstIterStart, l => l.Contains("parallel-task-a"));
-        var firstIterTaskB = logList.FindIndex(firstIterStart, l => l.Contains("parallel-task-b"));
-        var firstIterEnd = logList.FindIndex(firstIterStart, l => l.Contains("iteration-end"));
-
-        firstIterStart.Should().BeLessThan(firstIterTaskA);
-        firstIterStart.Should().BeLessThan(firstIterTaskB);
-        firstIterTaskA.Should().BeLessThan(firstIterEnd);
-        firstIterTaskB.Should().BeLessThan(firstIterEnd);
+        var firstStartSeq = transitions.First(e => e.ActivityId == "iteration-start").SequenceNumber;
+        var firstTaskASeq = transitions.First(e => e.ActivityId == "parallel-task-a").SequenceNumber;
+        var firstTaskBSeq = transitions.First(e => e.ActivityId == "parallel-task-b").SequenceNumber;
+        var firstEndSeq   = transitions.First(e => e.ActivityId == "iteration-end").SequenceNumber;
+        firstStartSeq.Should().BeLessThan(firstTaskASeq);
+        firstStartSeq.Should().BeLessThan(firstTaskBSeq);
+        firstTaskASeq.Should().BeLessThan(firstEndSeq);
+        firstTaskBSeq.Should().BeLessThan(firstEndSeq);
     }
 
     #endregion
@@ -337,26 +331,22 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "fork-iterate-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var branchACount = completed.ExecutionLog
-            .Count(l => l.Contains("branch-a-iteration: Executing: branch-a-iteration"));
-        branchACount.Should().Be(2);
+        var events = await store.LoadAsync("fork-iterate-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Count(e => e.ActivityId == "branch-a-iteration").Should().Be(2);
+        transitions.Count(e => e.ActivityId == "branch-b-iteration").Should().Be(3);
 
-        var branchBCount = completed.ExecutionLog
-            .Count(l => l.Contains("branch-b-iteration: Executing: branch-b-iteration"));
-        branchBCount.Should().Be(3);
-
-        var logList2 = completed.ExecutionLog.ToList();
-        var lastBranchActivity = logList2
-            .FindLastIndex(l => l.Contains("branch-a-iteration") || l.Contains("branch-b-iteration"));
-        var joinIndex = logList2.FindIndex(l => l.Contains("join: Executing: join"));
-        lastBranchActivity.Should().BeLessThan(joinIndex);
+        var lastBranchSeq = transitions
+            .Where(e => e.ActivityId == "branch-a-iteration" || e.ActivityId == "branch-b-iteration")
+            .Max(e => e.SequenceNumber);
+        var joinSeq = transitions.First(e => e.ActivityId == "join").SequenceNumber;
+        lastBranchSeq.Should().BeLessThan(joinSeq);
     }
 
     #endregion
@@ -390,25 +380,20 @@ public class RepeatWorkflowBuilderTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "nested-iterate-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var outerCount = completed.ExecutionLog
-            .Count(l => l.Contains("outer-iteration: Executing: outer-iteration"));
-        outerCount.Should().Be(2);
+        var events = await store.LoadAsync("nested-iterate-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Count(e => e.ActivityId == "outer-iteration").Should().Be(2);
+        transitions.Count(e => e.ActivityId == "inner-iteration").Should().Be(6);
 
-        var innerCount = completed.ExecutionLog
-            .Count(l => l.Contains("inner-iteration: Executing: inner-iteration"));
-        innerCount.Should().Be(6);
-
-        var logList3 = completed.ExecutionLog.ToList();
-        var lastInnerIndex = logList3.FindLastIndex(l => l.Contains("inner-iteration"));
-        var afterIndex = logList3.FindIndex(l => l.Contains("after-nested"));
-        lastInnerIndex.Should().BeLessThan(afterIndex);
+        var lastInnerSeq = transitions.Where(e => e.ActivityId == "inner-iteration").Max(e => e.SequenceNumber);
+        var afterSeq     = transitions.First(e => e.ActivityId == "after-nested").SequenceNumber;
+        lastInnerSeq.Should().BeLessThan(afterSeq);
     }
 
     #endregion
@@ -429,7 +414,6 @@ public class RepeatWorkflowBuilderTests
 
         public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
         {
-            Log(context, $"Initializing {_counterKey} to {_initialValue}");
             var result = CopyData(incomingToken);
             result.SetValue(_counterKey, _initialValue);
             return result;
@@ -448,14 +432,11 @@ public class RepeatWorkflowBuilderTests
 
         public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
         {
-            Log(context, $"Incrementing {_counterKey}");
             var result = CopyData(incomingToken);
-
             if (result.TryGetValue<int>(_counterKey, out var count))
                 result.SetValue(_counterKey, count + 1);
             else
                 result.SetValue(_counterKey, 1);
-
             return result;
         }
     }
@@ -472,12 +453,9 @@ public class RepeatWorkflowBuilderTests
 
         public override async Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
         {
-            Log(context, $"Adding {_value} to sum");
             var result = CopyData(incomingToken);
-
             if (result.TryGetValue<int>("sum", out var sum))
                 result.SetValue("sum", sum + _value);
-
             return result;
         }
     }

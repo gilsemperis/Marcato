@@ -83,6 +83,12 @@ public class ConditionalActivity : Activity
 /// </summary>
 public class WorkflowEngineTests
 {
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    {
+        var store = new InMemoryWorkflowEventStore();
+        return (new WorkflowEngine(eventStore: store), store);
+    }
+
     [Fact]
     public async Task Engine_Should_ExecuteSimpleSequentialWorkflow()
     {
@@ -94,26 +100,24 @@ public class WorkflowEngineTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "seq-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
         completed.IsComplete.Should().BeTrue();
 
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().Contain("step-1: Executing: step-1");
-        log.Should().Contain("step-2: Executing: step-2");
-        log.Should().Contain("step-3: Executing: step-3");
+        var events = await store.LoadAsync("seq-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Should().Contain(e => e.ActivityId == "step-1");
+        transitions.Should().Contain(e => e.ActivityId == "step-2");
+        transitions.Should().Contain(e => e.ActivityId == "step-3");
 
-        var logList = completed.ExecutionLog.ToList();
-        var step1Index = logList.FindIndex(l => l.Contains("Executing: step-1"));
-        var step2Index = logList.FindIndex(l => l.Contains("Executing: step-2"));
-        var step3Index = logList.FindIndex(l => l.Contains("Executing: step-3"));
-
-        step1Index.Should().BeLessThan(step2Index);
-        step2Index.Should().BeLessThan(step3Index);
+        var step1Seq = transitions.First(e => e.ActivityId == "step-1").SequenceNumber;
+        var step2Seq = transitions.First(e => e.ActivityId == "step-2").SequenceNumber;
+        var step3Seq = transitions.First(e => e.ActivityId == "step-3").SequenceNumber;
+        step1Seq.Should().BeLessThan(step2Seq);
+        step2Seq.Should().BeLessThan(step3Seq);
     }
 
     [Fact]
@@ -180,15 +184,16 @@ public class WorkflowEngineTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "data-flow-001", new Dictionary<string, object> { { "initial", "value" } });
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var incrementCount = completed.ExecutionLog.Count(l => l.Contains("Incrementing counter"));
-        incrementCount.Should().Be(3);
+        var events = await store.LoadAsync("data-flow-001");
+        events.OfType<TransitionCompletedEvent>()
+            .Count(e => e.ActivityType == nameof(IncrementCounterActivity))
+            .Should().Be(3);
     }
 
     [Fact]
@@ -207,18 +212,18 @@ public class WorkflowEngineTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "decision-001",
             new Dictionary<string, object> { { "isValid", true } });
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().Contain("validate: Executing: validate");
-        log.Should().Contain("process-valid: Executing: process-valid");
-        log.Should().NotContain("reject: Executing: reject");
+        var events = await store.LoadAsync("decision-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Should().Contain(e => e.ActivityId == "validate");
+        transitions.Should().Contain(e => e.ActivityId == "process-valid");
+        transitions.Should().NotContain(e => e.ActivityId == "reject");
     }
 
     [Fact]
@@ -236,47 +241,44 @@ public class WorkflowEngineTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "fork-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().Contain("parallel-1: Executing: parallel-1");
-        log.Should().Contain("parallel-2: Executing: parallel-2");
-        log.Should().Contain("parallel-3: Executing: parallel-3");
-        log.Should().Contain("join: Executing: join");
+        var events = await store.LoadAsync("fork-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Should().Contain(e => e.ActivityId == "parallel-1");
+        transitions.Should().Contain(e => e.ActivityId == "parallel-2");
+        transitions.Should().Contain(e => e.ActivityId == "parallel-3");
+        transitions.Should().Contain(e => e.ActivityId == "join");
 
-        var logList = completed.ExecutionLog.ToList();
-        var startIndex = logList.FindIndex(l => l.Contains("start: Executing: start"));
-        var p1Index = logList.FindIndex(l => l.Contains("parallel-1: Executing: parallel-1"));
-        startIndex.Should().BeLessThan(p1Index);
+        var startSeq = transitions.First(e => e.ActivityId == "start").SequenceNumber;
+        var p1Seq    = transitions.First(e => e.ActivityId == "parallel-1").SequenceNumber;
+        startSeq.Should().BeLessThan(p1Seq);
     }
 
     [Fact]
-    public async Task Engine_Should_LogExecutionWithTimestamps()
+    public async Task Engine_Should_PublishTimestampedEvents()
     {
-        var workflow = new ActivityWorkflowBuilder("logging-test")
+        var workflow = new ActivityWorkflowBuilder("events-test")
             .Start()
             .Activity(new LogActivity("task-1"))
             .Activity(new LogActivity("task-2"))
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
-        var instance = engine.CreateInstance(workflow, "log-001");
+        var (engine, store) = CreateEngine();
+        var instance = engine.CreateInstance(workflow, "events-001");
+        await engine.ExecuteToCompletion(instance);
 
-        var completed = await engine.ExecuteToCompletion(instance);
-
-        completed.ExecutionLog.Should().NotBeEmpty();
-
-        foreach (var logEntry in completed.ExecutionLog)
-            logEntry.Should().Match("[*] *");
-
-        var activityLogEntries = completed.ExecutionLog.Where(l => l.Contains("Executing:")).ToList();
-        activityLogEntries.Count.Should().Be(2);
+        var events = await store.LoadAsync("events-001");
+        events.Should().NotBeEmpty();
+        events.Should().AllSatisfy(e => e.Timestamp.Should().BeAfter(DateTime.MinValue));
+        events.OfType<TransitionCompletedEvent>()
+            .Count(e => e.ActivityType == nameof(LogActivity))
+            .Should().Be(2);
     }
 
     [Fact]
@@ -318,15 +320,16 @@ public class WorkflowEngineTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instanceId = "custom-instance-12345";
         var instance = engine.CreateInstance(workflow, instanceId);
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Id.Should().Be(instanceId);
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().Contain(instanceId);
+
+        var events = await store.LoadAsync(instanceId);
+        events.Should().NotBeEmpty();
+        events.Should().AllSatisfy(e => e.WorkflowInstanceId.Should().Be(instanceId));
     }
 
     [Fact]
@@ -368,18 +371,18 @@ public class WorkflowEngineTests
             .End()
             .Build();
 
-        var engine = new WorkflowEngine();
+        var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "error-001");
-
         var completed = await engine.ExecuteToCompletion(instance);
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Failed);
         completed.Error.Should().NotBeNull();
 
-        var log = string.Join("\n", completed.ExecutionLog);
-        log.Should().Contain("before-error: Executing: before-error");
-        log.Should().Contain("ERROR");
-        log.Should().NotContain("after-error");
+        var events = await store.LoadAsync("error-001");
+        var transitions = events.OfType<TransitionCompletedEvent>().ToList();
+        transitions.Should().Contain(e => e.ActivityId == "before-error");
+        events.OfType<TransitionFailedEvent>().Should().NotBeEmpty();
+        transitions.Should().NotContain(e => e.ActivityId == "after-error");
     }
 
     [Fact]

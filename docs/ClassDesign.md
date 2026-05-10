@@ -783,6 +783,12 @@ classDiagram
     WorkflowEngine --> WorkflowNet
     ActivityWorkflowBuilder --> WorkflowNet
 ```
+
+## Runtime Instance Classes
+
+```mermaid
+classDiagram
+    class WorkflowContext {
         +Guid InstanceId
         +Dictionary~string,object~ Variables
         +Dictionary~string,object~ Metadata

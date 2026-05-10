@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using VibeWorkflow.PetriNet;
 
 namespace VibeWorkflow.WorkflowNet;
@@ -14,7 +15,7 @@ public interface IActivityContext
     string? WorkflowName { get; }
     IDictionary<string, object> WorkflowVariables { get; }
     IServiceProvider ServiceProvider { get; }
-    IList<string> ExecutionLog { get; }
+    ILogger Logger { get; }
 }
 
 /// <summary>
@@ -74,11 +75,8 @@ public abstract class Activity
     }
 
     /// <summary>
-    /// Append a timestamped message to the workflow execution log.
+    /// Log an informational message scoped to this activity.
     /// </summary>
     protected void Log(IActivityContext context, string message)
-    {
-        var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff");
-        context.ExecutionLog.Add($"[{timestamp}] {Id}: {message}");
-    }
+        => context.Logger.LogInformation("[{ActivityId}] {Message}", Id, message);
 }
