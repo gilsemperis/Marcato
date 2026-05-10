@@ -195,6 +195,31 @@ var workflow = new ActivityWorkflowBuilder("with-loop")
 
 Condition is checked before each iteration (may execute zero times). Token data from the final iteration flows to the next activity.
 
+### Sub-Workflow Composition
+
+Run a fully independent workflow as a single step. The parent's token data is passed in as initial data; the child's output token data flows back to the parent:
+
+```csharp
+var fraudCheckWorkflow = new ActivityWorkflowBuilder("fraud-check")
+    .Activity(new RunFraudModel())
+    .Activity(new ApplyThresholds())
+    .Build();
+
+var orderWorkflow = new ActivityWorkflowBuilder("order-processing")
+    .Activity(new ValidateOrder())
+    .SubWorkflow(fraudCheckWorkflow, engine)
+    .Activity(new FinalizeOrder())
+    .Build();
+```
+
+Or equivalently, using `.Activity()` directly:
+
+```csharp
+.Activity(new SubWorkflowActivity(fraudCheckWorkflow, engine))
+```
+
+Sub-workflows can be nested to any depth. If a child workflow fails, the failure propagates and the parent transitions to `Failed`.
+
 ## Token Data Flow
 
 Token data (workflow state) flows through activities as `TokenData` key-value payloads. Use `CopyData(incomingToken)` to carry existing data forward, then set only the keys your activity owns:

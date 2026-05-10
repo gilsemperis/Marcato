@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 
 namespace VibeWorkflow.WorkflowNet;
@@ -24,11 +25,6 @@ public class WorkflowInstance
     public IDictionary<string, object> Variables { get; }
 
     /// <summary>
-    /// Execution log entries (for debugging and inspection)
-    /// </summary>
-    public IList<string> ExecutionLog { get; }
-
-    /// <summary>
     /// Current status of the workflow instance
     /// </summary>
     public WorkflowInstanceStatus Status { get; set; }
@@ -52,8 +48,7 @@ public class WorkflowInstance
     {
         Id = id;
         Workflow = workflow ?? throw new ArgumentNullException(nameof(workflow));
-        Variables = new Dictionary<string, object>();
-        ExecutionLog = new List<string>();
+        Variables = new ConcurrentDictionary<string, object>();
         Status = WorkflowInstanceStatus.Pending;
         CreatedAt = DateTime.UtcNow;
     }
@@ -70,14 +65,6 @@ public class WorkflowInstance
         }
     }
 
-    /// <summary>
-    /// Log a message to the execution log
-    /// </summary>
-    public void Log(string message)
-    {
-        var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff");
-        ExecutionLog.Add($"[{timestamp}] {message}");
-    }
 }
 
 /// <summary>

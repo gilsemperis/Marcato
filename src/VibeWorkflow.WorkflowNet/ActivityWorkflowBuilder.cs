@@ -151,6 +151,30 @@ public class ActivityWorkflowBuilder
     }
 
     /// <summary>
+    /// Add a sub-workflow step. The child workflow runs synchronously to completion;
+    /// its output token data flows into the next step of this workflow.
+    /// </summary>
+    public ActivityWorkflowBuilder SubWorkflow(WorkflowNet childWorkflow, WorkflowEngine engine)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var activity = new SubWorkflowActivity(childWorkflow, engine);
+        var transId = $"{activity.Id}_sub_{Guid.NewGuid().ToString("N")[..8]}";
+
+        var transition = _net.AddTransition<AutomaticTransition>(transId);
+        _net.AddArc<NormalArc>(_currentOutput, transition);
+
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        _net.AddArc<NormalArc>(transition, nextPlace);
+
+        _net.RegisterTransitionActivity(transId, activity);
+
+        _currentOutput = nextPlace;
+        return this;
+    }
+
+    /// <summary>
     /// Conditional branch - if/then/else
     /// </summary>
     public ActivityWorkflowBuilder Decision(string decisionId, Action<DecisionBuilder> configure)

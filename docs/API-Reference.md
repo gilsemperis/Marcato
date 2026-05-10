@@ -349,6 +349,62 @@ public ActivityWorkflowBuilder Repeat(
 )
 ```
 
+### SubWorkflow()
+
+Embeds a complete child workflow as a single step. The child runs synchronously to completion; its output token data becomes the input for the next step in the parent workflow.
+
+```csharp
+public ActivityWorkflowBuilder SubWorkflow(
+    WorkflowNet childWorkflow,
+    WorkflowEngine engine)
+```
+
+| Parameter       | Description                                                            |
+|-----------------|------------------------------------------------------------------------|
+| `childWorkflow` | A fully-built `WorkflowNet` definition to execute as the sub-workflow  |
+| `engine`        | The `WorkflowEngine` instance to use for the child execution           |
+
+**Usage:**
+```csharp
+var fraudCheckWorkflow = new ActivityWorkflowBuilder("fraud-check")
+    .Activity(new RunFraudModel())
+    .Activity(new ApplyThresholds())
+    .Build();
+
+var parent = new ActivityWorkflowBuilder("order-processing")
+    .Activity(new ValidateOrder())
+    .SubWorkflow(fraudCheckWorkflow, engine)   // child runs here
+    .Activity(new FinalizeOrder())
+    .Build();
+```
+
+Equivalent to `.Activity(new SubWorkflowActivity(childWorkflow, engine))` — use the latter when you need to configure `Id` or `DisplayName` directly.
+
+If the child workflow fails, the exception propagates and the parent transitions to `Failed`.
+
+---
+
+## SubWorkflowActivity
+
+Runs a complete child workflow as an `Activity`. Produced by `.SubWorkflow()` on the builder, or instantiated directly for more control.
+
+```csharp
+public class SubWorkflowActivity : Activity
+{
+    public SubWorkflowActivity(WorkflowNet childWorkflow, WorkflowEngine engine)
+}
+```
+
+**Behaviour:**
+
+- Passes the parent's incoming token data as `initialData` to the child workflow.
+- On success, returns the token sitting in the child's sink place as output — downstream parent steps see the child's results.
+- On child failure (`WorkflowInstanceStatus.Failed`), throws `InvalidOperationException` wrapping the child's `Error`, causing the parent to fail.
+
+**Nesting:** `SubWorkflowActivity` instances may themselves contain `SubWorkflowActivity` steps, enabling arbitrarily deep composition.
+
+---
+
 ### End()
 
 Optional — sink place is created automatically by `Build()` when not explicitly provided.
