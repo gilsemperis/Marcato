@@ -83,6 +83,21 @@ public class WorkflowNet : VibeWorkflow.PetriNet.PetriNet
             issues.Add($"SinkPlace '{sink.Id}' must have no outgoing arcs");
         }
 
+        // Reset-net semantics: a reset arc never gates enabling, so a transition whose
+        // only inputs are reset and/or inhibitor arcs has no real trigger and would
+        // either deadlock or (for reset-only) be perpetually enabled. Flag it here so
+        // the modeling error surfaces at build time rather than at runtime.
+        foreach (var transition in Transitions)
+        {
+            var incoming = transition.IncomingArcs;
+            if (incoming.Count > 0 && !incoming.Any(a => a is NormalArc or ReadArc))
+            {
+                issues.Add(
+                    $"Transition '{transition.Id}' has only reset/inhibitor inputs and no " +
+                    "normal or read trigger arc; it can never fire");
+            }
+        }
+
         if (source != null && sink != null)
         {
             var nodes = GetAllNodes();
@@ -182,15 +197,6 @@ public class WorkflowNet : VibeWorkflow.PetriNet.PetriNet
                 
             yaml.AppendLine($"  - id: {place.Id}");
             yaml.AppendLine($"    type: {placeType}");
-            yaml.AppendLine($"    tokens: {place.Tokens.Count}");
-            if (place.Tokens.Any())
-            {
-                yaml.AppendLine($"    token_data:");
-                foreach (var token in place.Tokens)
-                {
-                    yaml.AppendLine($"      - keys: [{string.Join(", ", token.Data.Keys)}]");
-                }
-            }
         }
         yaml.AppendLine();
         

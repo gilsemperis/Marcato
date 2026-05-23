@@ -52,8 +52,6 @@ public class WorkflowEngine
     private readonly ISnapshotPolicy _snapshotPolicy;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
-    // Guards Place.AddToken during concurrent token production
-    private readonly object _tokenLock = new();
 
     public WorkflowEngine(
         IServiceProvider? serviceProvider = null,
@@ -84,9 +82,11 @@ public class WorkflowEngine
             throw new InvalidOperationException("Provided net is not a valid workflow net");
 
         var id = instanceId ?? Guid.NewGuid().ToString();
-        var runtimeWorkflow = CloneWorkflowForInstance(workflow);
 
-        var instance = new WorkflowInstance(id, runtimeWorkflow)
+        // The definition is shared and never mutated; all per-instance state lives
+        // in the marking. Place the initial token on the source place.
+        var marking = new Marking();
+        var instance = new WorkflowInstance(id, workflow, marking)
         {
             Status = WorkflowInstanceStatus.Pending
         };
@@ -97,7 +97,7 @@ public class WorkflowEngine
                 instance.Variables[kvp.Key] = kvp.Value;
         }
 
-        var sourcePlace = runtimeWorkflow.SourcePlace;
+        var sourcePlace = workflow.SourcePlace;
         if (sourcePlace != null)
         {
             var token = new PetriNet.Token();
@@ -106,7 +106,7 @@ public class WorkflowEngine
                 foreach (var kvp in initialData)
                     token.Data.SetValue(kvp.Key, kvp.Value);
             }
-            sourcePlace.AddToken(token);
+            marking.Add(sourcePlace, token);
         }
 
         _logger.LogDebug("Workflow instance created: {InstanceId}", id);
@@ -146,7 +146,7 @@ public class WorkflowEngine
 
         instance.Status = WorkflowInstanceStatus.Running;
 
-        var enabledTransitions = instance.Workflow.GetEnabledTransitions().ToList();
+        var enabledTransitions = instance.Workflow.GetEnabledTransitions(instance.Marking).ToList();
         if (!enabledTransitions.Any())
         {
             instance.Status = WorkflowInstanceStatus.Failed;
@@ -175,26 +175,32 @@ public class WorkflowEngine
         var tasks = reserved.Select(r => ExecuteReservedTransitionAsync(instance, r)).ToList();
         try
         {
+            // Quiesce: Task.WhenAll completes only after every in-flight task in this step
+            // finishes, so the marking and log are stable before we unwind.
             await Task.WhenAll(tasks);
         }
         catch
         {
-            // TransitionFailedEvent already published inside each failing task.
+            // Each failing activity task already published its TransitionFailedEvent and threw
+            // an ActivityFailureException carrying the failing transition's identity.
             var firstEx = tasks
                 .Where(t => t.IsFaulted)
                 .Select(t => t.Exception?.InnerExceptions.FirstOrDefault())
                 .FirstOrDefault(e => e != null);
 
-            instance.Status = WorkflowInstanceStatus.Failed;
-            instance.Error = firstEx;
-
-            await _eventStore.AppendAsync(new WorkflowFailedEvent
+            var afe = firstEx as ActivityFailureException;
+            var error = new WorkflowError
             {
                 WorkflowInstanceId = instance.Id,
-                WorkflowName = instance.Workflow.Name ?? string.Empty,
-                ErrorMessage = firstEx?.Message ?? "Unknown error",
-                ErrorType = firstEx?.GetType().Name ?? "Exception"
-            });
+                FailedTransitionId = afe?.TransitionId ?? string.Empty,
+                FailedActivityId = afe?.ActivityId ?? string.Empty,
+                FailedActivityType = afe?.ActivityType ?? string.Empty,
+                Exception = afe?.InnerException ?? firstEx ?? new InvalidOperationException("Unknown workflow failure")
+            };
+            instance.Error = error.Exception;
+
+            // Phase 1: no recovery scopes yet, so every unhandled failure is a total abort.
+            await RunTotalAbortAsync(instance, error);
             return false;
         }
 
@@ -210,7 +216,6 @@ public class WorkflowEngine
 
         int roundsExecuted = 0;
         int stepsSinceSnapshot = 0;
-        long lastEventSequence = 0;
 
         while (roundsExecuted < maxSteps &&
                !instance.IsComplete &&
@@ -224,7 +229,9 @@ public class WorkflowEngine
 
             if (_snapshotPolicy.ShouldSnapshot(instance, stepsSinceSnapshot))
             {
-                var snapshot = SnapshotHelper.Capture(instance, lastEventSequence);
+                // The snapshot covers the log up to the last event appended this step,
+                // so EventSequenceNumber is a valid replay/compensation bound.
+                var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence);
                 await _snapshotStore.SaveAsync(snapshot);
                 stepsSinceSnapshot = 0;
             }
@@ -239,7 +246,7 @@ public class WorkflowEngine
             instance.CompletedAt = DateTime.UtcNow;
             _logger.LogInformation("Workflow completed: {InstanceId}", instance.Id);
 
-            await _eventStore.AppendAsync(new WorkflowCompletedEvent
+            await AppendAsync(instance, new WorkflowCompletedEvent
             {
                 WorkflowInstanceId = instance.Id,
                 WorkflowName = instance.Workflow.Name ?? string.Empty
@@ -293,14 +300,28 @@ public class WorkflowEngine
                 continue;
             }
 
-            if (!arc.CanTransfer(inputPlace))
+            if (arc is ResetArc resetArc)
+            {
+                // Reset arcs never gate enabling and never block reservation. They drain
+                // the place at fire time (handled in the consumption loop below). Capture
+                // the cleared tokens' data only when PreserveTokenData is requested;
+                // otherwise pass an empty slot so discarded tokens do not pollute the
+                // transition's merged input data.
+                var preserved = resetArc.PreserveTokenData
+                    ? instance.Marking.TokensAt(inputPlace).ToList()
+                    : new List<PetriNet.Token>();
+                inputSlots.Add((arc, inputPlace, preserved));
+                continue;
+            }
+
+            if (!arc.CanTransfer(instance.Marking.CountAt(inputPlace)))
             {
                 _logger.LogDebug("Input place {PlaceId} does not satisfy arc requirements for {TransitionId}", inputPlace.Id, transition.Id);
                 return null;
             }
 
             var tokenCount = arc.Weight;
-            var selectedTokens = inputPlace.Tokens.Take(tokenCount).ToList();
+            var selectedTokens = instance.Marking.TokensAt(inputPlace).Take(tokenCount).ToList();
             if (selectedTokens.Count < tokenCount)
             {
                 _logger.LogDebug("Input place {PlaceId} lacks required tokens for {TransitionId}", inputPlace.Id, transition.Id);
@@ -325,11 +346,11 @@ public class WorkflowEngine
         {
             if (arc is NormalArc)
             {
-                foreach (var token in tokens) place.RemoveToken(token);
+                foreach (var token in tokens) instance.Marking.Remove(place, token);
             }
             else if (arc is ResetArc)
             {
-                place.Clear();
+                instance.Marking.Clear(place);
             }
             // ReadArc and InhibitorArc do not consume tokens
         }
@@ -362,7 +383,7 @@ public class WorkflowEngine
 
         // Publish TransitionStarted before executing — on recovery a started-but-not-completed
         // transition identifies the crash point and is safe to re-fire (activities are idempotent).
-        await _eventStore.AppendAsync(new TransitionStartedEvent
+        await AppendAsync(instance, new TransitionStartedEvent
         {
             WorkflowInstanceId = instance.Id,
             WorkflowName = instance.Workflow.Name ?? string.Empty,
@@ -390,7 +411,7 @@ public class WorkflowEngine
             var duration = DateTime.UtcNow - startedAt;
             _logger.LogError(ex, "Error executing transition {TransitionId}: {Message}", transition.Id, ex.Message);
 
-            await _eventStore.AppendAsync(new TransitionFailedEvent
+            await AppendAsync(instance, new TransitionFailedEvent
             {
                 WorkflowInstanceId = instance.Id,
                 WorkflowName = instance.Workflow.Name ?? string.Empty,
@@ -401,38 +422,34 @@ public class WorkflowEngine
                 ErrorType = ex.GetType().Name,
                 Duration = duration
             });
-            throw;
+
+            // Wrap so the step handler can identify the failing transition and build a
+            // WorkflowError for compensation. The original exception is preserved as InnerException.
+            throw new ActivityFailureException(transition.Id, activity.Id, activity.ActivityType, ex);
         }
 
         // ===== VAN DER AALST TRANSITION FIRING — token production =====
-        // Lock guards against concurrent writes to shared Place lists from parallel tasks.
-        // In well-formed WF-nets each transition's output places are exclusive within a round,
-        // so contention is minimal in practice.
+        // The Marking is internally synchronized, so concurrent production from parallel
+        // tasks within a step is safe without an engine-level lock.
         var outgoingArcs = transition.OutgoingArcs.ToList();
-        if (outgoingArcs.Any())
+        foreach (var arc in outgoingArcs)
         {
-            lock (_tokenLock)
-            {
-                foreach (var arc in outgoingArcs)
-                {
-                    if (!arc.Evaluate(ToDictionary(resultData))) continue;
+            if (!arc.Evaluate(ToDictionary(resultData))) continue;
 
-                    if (arc.Target is Place outputPlace)
-                    {
-                        for (int i = 0; i < arc.Weight; i++)
-                        {
-                            var outputToken = new PetriNet.Token();
-                            foreach (var key in resultData.Keys)
-                                outputToken.Data.SetValue(key, resultData.GetValue<object>(key));
-                            outputPlace.AddToken(outputToken);
-                        }
-                    }
+            if (arc.Target is Place outputPlace)
+            {
+                for (int i = 0; i < arc.Weight; i++)
+                {
+                    var outputToken = new PetriNet.Token();
+                    foreach (var key in resultData.Keys)
+                        outputToken.Data.SetValue(key, resultData.GetValue<object>(key));
+                    instance.Marking.Add(outputPlace, outputToken);
                 }
             }
         }
 
         var completedAt = DateTime.UtcNow;
-        await _eventStore.AppendAsync(new TransitionCompletedEvent
+        await AppendAsync(instance, new TransitionCompletedEvent
         {
             WorkflowInstanceId = instance.Id,
             WorkflowName = instance.Workflow.Name ?? string.Empty,
@@ -446,7 +463,179 @@ public class WorkflowEngine
         _logger.LogDebug("Activity completed: {ActivityId}", activity.Id);
     }
 
+    /// <summary>
+    /// Capture a point-in-time snapshot of a running instance's marking and variables.
+    /// Save the returned snapshot in an ISnapshotStore; pass it to RestartFromSnapshot
+    /// on recovery to resume execution from this point without replaying the full event log.
+    /// </summary>
+    public WorkflowSnapshot CaptureSnapshot(WorkflowInstance instance, long eventSequenceNumber = 0)
+    {
+        if (instance == null) throw new ArgumentNullException(nameof(instance));
+        var seq = eventSequenceNumber != 0 ? eventSequenceNumber : instance.LastEventSequence;
+        return SnapshotHelper.Capture(instance, seq);
+    }
+
+    /// <summary>
+    /// Reconstruct a workflow instance from a snapshot, ready to resume execution.
+    /// The returned instance can be passed directly to StepInstance or ExecuteToCompletion.
+    ///
+    /// Recovery contract:
+    ///   - The workflow definition must be structurally identical to the one that
+    ///     produced the snapshot (same activity types, same topology).
+    ///   - Activities executed before the snapshot must be idempotent: if a
+    ///     TransitionStarted event has no matching TransitionCompleted the engine
+    ///     will re-fire that transition on the first step after restart.
+    /// </summary>
+    public WorkflowInstance RestartFromSnapshot(WorkflowNet workflow, WorkflowSnapshot snapshot)
+    {
+        if (workflow == null) throw new ArgumentNullException(nameof(workflow));
+        if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
+
+        // Rebuild the marking from the snapshot over the shared definition — no clone.
+        var placeMap = workflow.Places.ToDictionary(p => p.Id);
+        var marking = new Marking();
+        foreach (var placeMarking in snapshot.Marking)
+        {
+            if (!placeMap.TryGetValue(placeMarking.PlaceId, out var place)) continue;
+            foreach (var tokenSnapshot in placeMarking.Tokens)
+            {
+                var token = new PetriNet.Token();
+                foreach (var kvp in tokenSnapshot.Data)
+                    token.Data.SetValue(kvp.Key, kvp.Value);
+                marking.Add(place, token);
+            }
+        }
+
+        var instance = new WorkflowInstance(snapshot.WorkflowInstanceId, workflow, marking)
+        {
+            Status = WorkflowInstanceStatus.Pending
+        };
+
+        foreach (var kvp in snapshot.Variables)
+            instance.Variables[kvp.Key] = kvp.Value;
+
+        _logger.LogInformation(
+            "Workflow instance {InstanceId} reconstructed from snapshot (event seq {SeqNum})",
+            snapshot.WorkflowInstanceId, snapshot.EventSequenceNumber);
+
+        return instance;
+    }
+
+    /// <summary>
+    /// Total-abort recovery (van der Aalst recovery, "no anchor" branch).
+    /// With no recovery scope active, undo the whole workflow by compensating every completed
+    /// transition's activity in reverse completion order — the event log is the compensation log.
+    ///
+    /// Compensated is a positive claim that the system rolled itself back, so it requires that
+    /// real compensation was possible: if NO completed activity defines a compensator there is
+    /// nothing to undo and the failure simply stands (status Failed, the prior behaviour). When
+    /// compensators do exist the instance ends Compensated, or CompensationFailed if one throws.
+    /// Runs only after the step has quiesced.
+    /// </summary>
+    private async Task RunTotalAbortAsync(WorkflowInstance instance, WorkflowError error)
+    {
+        // Replay completed transitions newest-sequence-first. Reverse sequence order is a valid
+        // linearization of the causal happens-before, so concurrent siblings unwind safely.
+        var events = await _eventStore.LoadAsync(instance.Id);
+        var toCompensate = events
+            .OfType<TransitionCompletedEvent>()
+            .OrderByDescending(e => e.SequenceNumber)
+            .Select(e => (Event: e, Activity: instance.Workflow.GetTransitionActivity(e.TransitionId)))
+            .Where(x => x.Activity != null && HasCompensator(x.Activity!))
+            .ToList();
+
+        if (toCompensate.Count == 0)
+        {
+            // Nothing that ran can be undone — the failure stands. A workflow opts into clean
+            // abort by overriding Activity.Compensate on activities with external effects.
+            instance.Status = WorkflowInstanceStatus.Failed;
+            await AppendAsync(instance, new WorkflowFailedEvent
+            {
+                WorkflowInstanceId = instance.Id,
+                WorkflowName = instance.Workflow.Name ?? string.Empty,
+                ErrorMessage = error.Exception.Message,
+                ErrorType = error.Exception.GetType().Name
+            });
+            _logger.LogWarning("Workflow {InstanceId} failed; no compensators to run", instance.Id);
+            return;
+        }
+
+        await AppendAsync(instance, new CompensationStartedEvent
+        {
+            WorkflowInstanceId = instance.Id,
+            WorkflowName = instance.Workflow.Name ?? string.Empty,
+            FailedActivityId = error.FailedActivityId,
+            FailedTransitionId = error.FailedTransitionId,
+            ErrorMessage = error.Exception.Message,
+            ErrorType = error.Exception.GetType().Name
+        });
+
+        foreach (var (done, activity) in toCompensate)
+        {
+            // Reconstruct the exact token data this activity produced from its recorded output.
+            var ownOutput = new PetriNet.Token();
+            foreach (var kvp in done.OutputData)
+                ownOutput.Data.SetValue(kvp.Key, kvp.Value);
+
+            var activityLogger = _loggerFactory.CreateLogger(activity!.ActivityType);
+            var context = new ActivityContext(
+                instance.Id, instance.Workflow.Name, instance.Variables, _serviceProvider, activityLogger);
+
+            try
+            {
+                await activity.Compensate(context, new TokenAdapter(ownOutput), error);
+                await AppendAsync(instance, new CompensatedEvent
+                {
+                    WorkflowInstanceId = instance.Id,
+                    WorkflowName = instance.Workflow.Name ?? string.Empty,
+                    TransitionId = done.TransitionId,
+                    ActivityId = activity.Id,
+                    ActivityType = activity.ActivityType
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Compensator failed for transition {TransitionId}: {Message}",
+                    done.TransitionId, ex.Message);
+
+                await AppendAsync(instance, new CompensationFailedEvent
+                {
+                    WorkflowInstanceId = instance.Id,
+                    WorkflowName = instance.Workflow.Name ?? string.Empty,
+                    TransitionId = done.TransitionId,
+                    ActivityId = activity.Id,
+                    ActivityType = activity.ActivityType,
+                    ErrorMessage = ex.Message,
+                    ErrorType = ex.GetType().Name
+                });
+
+                instance.Status = WorkflowInstanceStatus.CompensationFailed;
+                instance.Error = ex;
+                return;
+            }
+        }
+
+        instance.Status = WorkflowInstanceStatus.Compensated;
+        _logger.LogInformation("Workflow {InstanceId} compensated (total abort)", instance.Id);
+    }
+
+    /// <summary>True if the activity's concrete type overrides the no-op Activity.Compensate.</summary>
+    private static bool HasCompensator(Activity activity)
+    {
+        var method = activity.GetType().GetMethod(
+            nameof(Activity.Compensate),
+            new[] { typeof(IActivityContext), typeof(IToken), typeof(WorkflowError) });
+        return method is not null && method.DeclaringType != typeof(Activity);
+    }
+
     // ─── Helpers ────────────────────────────────────────────────────────────
+
+    /// <summary>Append an event and record its assigned sequence number on the instance.</summary>
+    private async Task AppendAsync(WorkflowInstance instance, WorkflowEvent evt)
+    {
+        var seq = await _eventStore.AppendAsync(evt);
+        instance.RecordEventSequence(seq);
+    }
 
     private static TokenData MergeInputData(IEnumerable<PetriNet.Token> inputTokens)
     {
@@ -469,103 +658,6 @@ public class WorkflowEngine
         return dict;
     }
 
-    // ─── Workflow cloning ────────────────────────────────────────────────────
-
-    private static WorkflowNet CloneWorkflowForInstance(WorkflowNet source)
-    {
-        var clone = new WorkflowNet { Id = source.Id, Name = source.Name };
-        var nodeMap = new Dictionary<Node, Node>();
-
-        foreach (var place in source.Places)
-        {
-            Place clonedPlace = place switch
-            {
-                SourcePlace => clone.AddPlace<SourcePlace>(place.Id),
-                SinkPlace => clone.AddPlace<SinkPlace>(place.Id),
-                ImplicitPlace => clone.AddPlace<ImplicitPlace>(place.Id),
-                _ => clone.AddPlace<NormalPlace>(place.Id)
-            };
-
-            clonedPlace.Name = place.Name;
-            clonedPlace.Capacity = place.Capacity;
-
-            if (place is ImplicitPlace srcImplicit && clonedPlace is ImplicitPlace tgtImplicit)
-                tgtImplicit.PatternContext = srcImplicit.PatternContext;
-
-            nodeMap[place] = clonedPlace;
-        }
-
-        foreach (var transition in source.Transitions)
-        {
-            Transition clonedTransition = transition switch
-            {
-                AutomaticTransition => clone.AddTransition<AutomaticTransition>(transition.Id),
-                ManualTransition => clone.AddTransition<ManualTransition>(transition.Id),
-                TimedTransition => clone.AddTransition<TimedTransition>(transition.Id),
-                MessageTransition => clone.AddTransition<MessageTransition>(transition.Id),
-                SubWorkflowTransition => clone.AddTransition<SubWorkflowTransition>(transition.Id),
-                _ => clone.AddTransition<AutomaticTransition>(transition.Id)
-            };
-
-            clonedTransition.Name = transition.Name;
-            clonedTransition.Timeout = transition.Timeout;
-
-            if (transition is AutomaticTransition srcAuto && clonedTransition is AutomaticTransition tgtAuto)
-                tgtAuto.AutoExecute = srcAuto.AutoExecute;
-            else if (transition is ManualTransition srcManual && clonedTransition is ManualTransition tgtManual)
-                tgtManual.RequiredRole = srcManual.RequiredRole;
-            else if (transition is TimedTransition srcTimed && clonedTransition is TimedTransition tgtTimed)
-            {
-                tgtTimed.Delay = srcTimed.Delay;
-                tgtTimed.ScheduledTime = srcTimed.ScheduledTime;
-            }
-            else if (transition is MessageTransition srcMsg && clonedTransition is MessageTransition tgtMsg)
-            {
-                tgtMsg.MessageType = srcMsg.MessageType;
-                tgtMsg.CorrelationKey = srcMsg.CorrelationKey;
-            }
-            else if (transition is SubWorkflowTransition srcSub && clonedTransition is SubWorkflowTransition tgtSub)
-            {
-                tgtSub.SubWorkflowId = srcSub.SubWorkflowId;
-                tgtSub.WaitForCompletion = srcSub.WaitForCompletion;
-            }
-
-            nodeMap[transition] = clonedTransition;
-        }
-
-        foreach (var arc in source.Arcs)
-        {
-            var clonedSource = nodeMap[arc.Source];
-            var clonedTarget = nodeMap[arc.Target];
-
-            Arc clonedArc = arc switch
-            {
-                InhibitorArc => clone.AddArc<InhibitorArc>(clonedSource, clonedTarget, arc.Weight),
-                ResetArc => clone.AddArc<ResetArc>(clonedSource, clonedTarget, arc.Weight),
-                ReadArc => clone.AddArc<ReadArc>(clonedSource, clonedTarget, arc.Weight),
-                _ => clone.AddArc<NormalArc>(clonedSource, clonedTarget, arc.Weight)
-            };
-
-            clonedArc.Guard = arc.Guard;
-
-            if (arc is InhibitorArc srcInhibitor && clonedArc is InhibitorArc tgtInhibitor)
-                tgtInhibitor.InhibitorThreshold = srcInhibitor.InhibitorThreshold;
-            else if (arc is ResetArc srcReset && clonedArc is ResetArc tgtReset)
-                tgtReset.PreserveTokenData = srcReset.PreserveTokenData;
-            else if (arc is ReadArc srcRead && clonedArc is ReadArc tgtRead)
-                tgtRead.CreateCopy = srcRead.CreateCopy;
-        }
-
-        // Activities are stateless — share references directly from the definition.
-        foreach (var transition in source.Transitions)
-        {
-            var activity = source.GetTransitionActivity(transition.Id);
-            if (activity != null)
-                clone.RegisterTransitionActivity(transition.Id, activity);
-        }
-
-        return clone;
-    }
 }
 
 /// <summary>Default service provider that returns null for all services.</summary>

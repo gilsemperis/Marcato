@@ -121,7 +121,7 @@ public class WorkflowEngineTests
     }
 
     [Fact]
-    public void Engine_CreateInstance_Should_NotMutateWorkflowDefinitionMarking()
+    public void Engine_CreateInstance_Should_SeedSourceTokenInInstanceMarking()
     {
         var workflow = new ActivityWorkflowBuilder("definition-immutable-create")
             .Start()
@@ -129,21 +129,18 @@ public class WorkflowEngineTests
             .End()
             .Build();
 
-        var sourceBefore = workflow.SourcePlace?.TokenCount ?? 0;
-        var sinkBefore = workflow.SinkPlace?.TokenCount ?? 0;
-
         var engine = new WorkflowEngine();
         var instance = engine.CreateInstance(workflow, "immutable-create-001");
 
-        (workflow.SourcePlace?.TokenCount ?? 0).Should().Be(sourceBefore);
-        (workflow.SinkPlace?.TokenCount ?? 0).Should().Be(sinkBefore);
-
-        (instance.Workflow.SourcePlace?.TokenCount ?? 0).Should().Be(1);
-        instance.Workflow.Should().NotBeSameAs(workflow);
+        // The instance shares the immutable definition and carries its own marking,
+        // seeded with a single token on the source place.
+        instance.Workflow.Should().BeSameAs(workflow);
+        instance.Marking.CountAt(workflow.SourcePlace!).Should().Be(1);
+        instance.Marking.CountAt(workflow.SinkPlace!).Should().Be(0);
     }
 
     [Fact]
-    public async Task Engine_Should_KeepDefinitionAndInstancesIsolated()
+    public async Task Engine_Should_KeepInstanceMarkingsIsolated()
     {
         var workflow = new ActivityWorkflowBuilder("definition-immutable-execute")
             .Start()
@@ -161,16 +158,16 @@ public class WorkflowEngineTests
         completedA.Status.Should().Be(WorkflowInstanceStatus.Completed);
         completedA.IsComplete.Should().BeTrue();
 
+        // Completing A leaves B untouched — the two instances have independent markings.
         instanceB.Status.Should().Be(WorkflowInstanceStatus.Pending);
-        (instanceB.Workflow.SourcePlace?.TokenCount ?? 0).Should().Be(1);
-        (instanceB.Workflow.SinkPlace?.TokenCount ?? 0).Should().Be(0);
+        instanceB.IsComplete.Should().BeFalse();
+        instanceB.Marking.CountAt(workflow.SourcePlace!).Should().Be(1);
+        instanceB.Marking.CountAt(workflow.SinkPlace!).Should().Be(0);
 
-        (workflow.SourcePlace?.TokenCount ?? 0).Should().Be(0);
-        (workflow.SinkPlace?.TokenCount ?? 0).Should().Be(0);
-
-        instanceA.Workflow.Should().NotBeSameAs(instanceB.Workflow);
-        instanceA.Workflow.Should().NotBeSameAs(workflow);
-        instanceB.Workflow.Should().NotBeSameAs(workflow);
+        // All instances share the one immutable definition; only the marking differs.
+        instanceA.Workflow.Should().BeSameAs(workflow);
+        instanceB.Workflow.Should().BeSameAs(workflow);
+        instanceA.Marking.Should().NotBeSameAs(instanceB.Marking);
     }
 
     [Fact]
@@ -375,6 +372,8 @@ public class WorkflowEngineTests
         var instance = engine.CreateInstance(workflow, "error-001");
         var completed = await engine.ExecuteToCompletion(instance);
 
+        // No activity defines a compensator, so there is nothing to roll back: the failure
+        // stands and the instance ends Failed (compensation is not claimed).
         completed.Status.Should().Be(WorkflowInstanceStatus.Failed);
         completed.Error.Should().NotBeNull();
 
@@ -383,6 +382,10 @@ public class WorkflowEngineTests
         transitions.Should().Contain(e => e.ActivityId == "before-error");
         events.OfType<TransitionFailedEvent>().Should().NotBeEmpty();
         transitions.Should().NotContain(e => e.ActivityId == "after-error");
+
+        // With no compensators there is no compensation pass.
+        events.Should().NotContain(e => e is CompensationStartedEvent);
+        events.Should().ContainSingle(e => e is WorkflowFailedEvent);
     }
 
     [Fact]
@@ -446,6 +449,7 @@ public class WorkflowEngineTests
             .Build();
 
         var engine = new WorkflowEngine(
+            eventStore: new InMemoryWorkflowEventStore(),
             snapshotStore: snapshotStore,
             snapshotPolicy: new EveryNStepsSnapshotPolicy(2));
 
@@ -455,6 +459,8 @@ public class WorkflowEngineTests
         var snapshot = await snapshotStore.LoadLatestAsync("snapshot-001");
         snapshot.Should().NotBeNull();
         snapshot!.WorkflowInstanceId.Should().Be("snapshot-001");
+        // The snapshot must record the real log position it covers, not a hardcoded 0.
+        snapshot.EventSequenceNumber.Should().BeGreaterThan(0);
     }
 }
 

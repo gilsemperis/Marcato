@@ -126,6 +126,8 @@ public class SubWorkflowActivityTests
         var instance = engine.CreateInstance(parent, "parent-004");
         var completed = await engine.ExecuteToCompletion(instance);
 
+        // Neither child nor parent defines a compensator, so both abort as plain failures;
+        // the SubWorkflowActivity surfaces the child's failure to the parent.
         completed.Status.Should().Be(WorkflowInstanceStatus.Failed);
         completed.Error.Should().NotBeNull();
         completed.Error!.Message.Should().Contain("failing-child");

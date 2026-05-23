@@ -19,9 +19,11 @@ namespace VibeWorkflow.WorkflowNet;
 public interface IWorkflowEventStore
 {
     /// <summary>
-    /// Append a single event to the instance log. The store assigns SequenceNumber.
+    /// Append a single event to the instance log. The store assigns SequenceNumber
+    /// and returns it so the engine can track the log position a snapshot covers
+    /// (the compensation replay bound). Stores that do not persist return 0.
     /// </summary>
-    Task AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default);
+    Task<long> AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Return all events for an instance in append order, optionally starting after
@@ -43,8 +45,9 @@ public class InMemoryWorkflowEventStore : IWorkflowEventStore
     private readonly Dictionary<string, long> _sequences = new();
     private readonly object _lock = new();
 
-    public Task AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default)
+    public Task<long> AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default)
     {
+        long seq;
         lock (_lock)
         {
             if (!_store.TryGetValue(evt.WorkflowInstanceId, out var events))
@@ -54,11 +57,11 @@ public class InMemoryWorkflowEventStore : IWorkflowEventStore
                 _sequences[evt.WorkflowInstanceId] = 0;
             }
 
-            var seq = ++_sequences[evt.WorkflowInstanceId];
+            seq = ++_sequences[evt.WorkflowInstanceId];
             events.Add(evt with { SequenceNumber = seq });
         }
 
-        return Task.CompletedTask;
+        return Task.FromResult(seq);
     }
 
     public Task<IReadOnlyList<WorkflowEvent>> LoadAsync(
@@ -88,8 +91,8 @@ public class NullWorkflowEventStore : IWorkflowEventStore
 {
     public static readonly NullWorkflowEventStore Instance = new();
 
-    public Task AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default)
-        => Task.CompletedTask;
+    public Task<long> AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default)
+        => Task.FromResult(0L);
 
     public Task<IReadOnlyList<WorkflowEvent>> LoadAsync(
         string instanceId,

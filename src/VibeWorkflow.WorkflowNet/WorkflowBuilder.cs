@@ -21,9 +21,9 @@ public class WorkflowBuilder
     /// <summary>
     /// Add a source place (workflow start point)
     /// </summary>
-    public WorkflowBuilder AddSourcePlace(string id, int initialTokens = 1)
+    public WorkflowBuilder AddSourcePlace(string id)
     {
-        var place = _net.AddPlace<SourcePlace>(id, initialTokens);
+        var place = _net.AddPlace<SourcePlace>(id);
         _places[id] = place;
         return this;
     }
@@ -41,9 +41,9 @@ public class WorkflowBuilder
     /// <summary>
     /// Add a normal place
     /// </summary>
-    public WorkflowBuilder AddPlace(string id, int initialTokens = 0)
+    public WorkflowBuilder AddPlace(string id)
     {
-        var place = _net.AddPlace<NormalPlace>(id, initialTokens);
+        var place = _net.AddPlace<NormalPlace>(id);
         _places[id] = place;
         return this;
     }
@@ -51,9 +51,9 @@ public class WorkflowBuilder
     /// <summary>
     /// Add a place of specific type
     /// </summary>
-    public WorkflowBuilder AddPlace<TPlace>(string id, int initialTokens = 0) where TPlace : Place, new()
+    public WorkflowBuilder AddPlace<TPlace>(string id) where TPlace : Place, new()
     {
-        var place = _net.AddPlace<TPlace>(id, initialTokens);
+        var place = _net.AddPlace<TPlace>(id);
         _places[id] = place;
         return this;
     }
@@ -174,7 +174,11 @@ public class WorkflowBuilder
     }
 
     /// <summary>
-    /// Add a reset arc (clears source place)
+    /// Add a reset arc: when the target transition fires, the source place is fully
+    /// drained (all tokens, including none). The reset arc never gates enabling — the
+    /// transition still needs at least one normal or read input arc as its trigger.
+    /// Set <paramref name="preserveTokenData"/> to carry the drained tokens' data into
+    /// the firing transition (for compensation/audit); otherwise the tokens are discarded.
     /// </summary>
     public WorkflowBuilder AddResetArc(string sourceId, string targetId, bool preserveTokenData = false)
     {

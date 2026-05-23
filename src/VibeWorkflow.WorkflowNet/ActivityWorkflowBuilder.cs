@@ -23,7 +23,7 @@ public class ActivityWorkflowBuilder
     {
         _net = new WorkflowNet { Name = name };
         // Automatically create source place
-        _sourcePlace = _net.AddPlace<SourcePlace>("start", initialTokens: 0);
+        _sourcePlace = _net.AddPlace<SourcePlace>("start");
         _currentOutput = _sourcePlace;
     }
 
@@ -70,7 +70,7 @@ public class ActivityWorkflowBuilder
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -93,7 +93,7 @@ public class ActivityWorkflowBuilder
         transition.RequiredRole = requiredRole;
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -117,7 +117,7 @@ public class ActivityWorkflowBuilder
         transition.CorrelationKey = correlationKey;
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -140,7 +140,7 @@ public class ActivityWorkflowBuilder
         transition.Delay = delay;
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -165,7 +165,7 @@ public class ActivityWorkflowBuilder
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         _net.RegisterTransitionActivity(transId, activity);

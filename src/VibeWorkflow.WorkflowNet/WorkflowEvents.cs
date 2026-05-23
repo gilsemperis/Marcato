@@ -64,7 +64,7 @@ public record TransitionCompletedEvent : WorkflowEvent
     public TimeSpan Duration { get; init; }
 }
 
-/// <summary>Published when an activity's Execute() throws. The instance transitions to Failed.</summary>
+/// <summary>Published when an activity's Execute() throws. The engine then begins compensation.</summary>
 public record TransitionFailedEvent : WorkflowEvent
 {
     public required string TransitionId { get; init; }
@@ -73,4 +73,38 @@ public record TransitionFailedEvent : WorkflowEvent
     public required string ErrorMessage { get; init; }
     public string? ErrorType { get; init; }
     public TimeSpan Duration { get; init; }
+}
+
+/// <summary>
+/// Published when the engine begins compensating after an unhandled activity failure.
+/// Marks the start of the backward (undo) pass over the event log.
+/// </summary>
+public record CompensationStartedEvent : WorkflowEvent
+{
+    /// <summary>Identity of the activity whose failure triggered compensation.</summary>
+    public required string FailedActivityId { get; init; }
+    public required string FailedTransitionId { get; init; }
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
+}
+
+/// <summary>Published after a single activity's Compensate() returns successfully.</summary>
+public record CompensatedEvent : WorkflowEvent
+{
+    public required string TransitionId { get; init; }
+    public required string ActivityId { get; init; }
+    public required string ActivityType { get; init; }
+}
+
+/// <summary>
+/// Published when a compensator itself throws. Compensation halts and the instance
+/// is left in CompensationFailed status for manual intervention.
+/// </summary>
+public record CompensationFailedEvent : WorkflowEvent
+{
+    public required string TransitionId { get; init; }
+    public required string ActivityId { get; init; }
+    public required string ActivityType { get; init; }
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
 }

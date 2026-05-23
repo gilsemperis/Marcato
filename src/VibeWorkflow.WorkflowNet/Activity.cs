@@ -63,6 +63,22 @@ public abstract class Activity
     public abstract Task<TokenData> Execute(IActivityContext context, IToken incomingToken);
 
     /// <summary>
+    /// Undo this activity's external side effects during recovery.
+    ///
+    /// The engine invokes Compensate on every completed activity, newest-completion-first,
+    /// when the workflow aborts. <paramref name="ownOutput"/> carries the exact token data this
+    /// activity produced (its recorded OutputData); <paramref name="cause"/> describes the failure
+    /// that triggered the rollback.
+    ///
+    /// The default is a no-op: pure, read-only, and routing activities have nothing to undo.
+    /// Override it on activities with external effects (charges, emails, provisioning).
+    /// A compensator must be idempotent and safe to run against partially-applied state;
+    /// if it throws, the engine stops and marks the instance CompensationFailed.
+    /// </summary>
+    public virtual Task Compensate(IActivityContext context, IToken ownOutput, WorkflowError cause)
+        => Task.CompletedTask;
+
+    /// <summary>
     /// Return a copy of the incoming token's data as a starting point for the result.
     /// Set only the keys this activity owns on top of the returned copy.
     /// </summary>

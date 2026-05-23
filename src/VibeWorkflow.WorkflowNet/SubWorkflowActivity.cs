@@ -31,12 +31,17 @@ public class SubWorkflowActivity : Activity
         var childInstance = _engine.CreateInstance(_childWorkflow, initialData: incomingToken.Data);
         await _engine.ExecuteToCompletion(childInstance);
 
-        if (childInstance.Status == WorkflowInstanceStatus.Failed)
+        // Any non-Completed terminal state (Failed, Compensated, CompensationFailed) means the
+        // child did not succeed. Surface it so the parent's own abort/recovery kicks in.
+        if (childInstance.Status != WorkflowInstanceStatus.Completed)
             throw new InvalidOperationException(
                 $"Sub-workflow '{_childWorkflow.Name}' failed: {childInstance.Error?.Message}",
                 childInstance.Error);
 
-        var sinkToken = childInstance.Workflow.SinkPlace?.Tokens.FirstOrDefault();
+        var sinkPlace = childInstance.Workflow.SinkPlace;
+        var sinkToken = sinkPlace != null
+            ? childInstance.Marking.TokensAt(sinkPlace).FirstOrDefault()
+            : null;
         if (sinkToken != null)
         {
             var result = new TokenData();
