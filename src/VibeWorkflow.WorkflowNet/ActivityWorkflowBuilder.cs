@@ -19,11 +19,15 @@ public class ActivityWorkflowBuilder
     private int _placeCounter;
     private int _transitionCounter;
 
+    // Tracks AND-split (Fork) nesting. A recovery point must be a sequential cut — at its entry
+    // the only live token is the one entering it — so it cannot be authored inside a Fork branch.
+    private int _concurrencyDepth;
+
     public ActivityWorkflowBuilder(string name)
     {
         _net = new WorkflowNet { Name = name };
         // Automatically create source place
-        _sourcePlace = _net.AddPlace<SourcePlace>("start", initialTokens: 0);
+        _sourcePlace = _net.AddPlace<SourcePlace>("start");
         _currentOutput = _sourcePlace;
     }
 
@@ -70,7 +74,7 @@ public class ActivityWorkflowBuilder
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -93,7 +97,7 @@ public class ActivityWorkflowBuilder
         transition.RequiredRole = requiredRole;
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -117,7 +121,7 @@ public class ActivityWorkflowBuilder
         transition.CorrelationKey = correlationKey;
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -140,7 +144,7 @@ public class ActivityWorkflowBuilder
         transition.Delay = delay;
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         // Register the activity instance for this specific transition
@@ -165,7 +169,7 @@ public class ActivityWorkflowBuilder
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
 
-        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId(), 0);
+        var nextPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
         _net.AddArc<NormalArc>(transition, nextPlace);
 
         _net.RegisterTransitionActivity(transId, activity);
@@ -201,6 +205,73 @@ public class ActivityWorkflowBuilder
         configure(forkBuilder);
         _currentOutput = forkBuilder.Join();
 
+        return this;
+    }
+
+    /// <summary>
+    /// Wrap a single-entry / single-exit fragment in a recovery point. On entry the engine
+    /// snapshots the marking; on an unhandled failure inside the scope it compensates the
+    /// in-scope effects, restores the marking, and (if <paramref name="maxRetries"/> allows)
+    /// resumes the body, otherwise escalates to the enclosing scope or a total abort.
+    ///
+    /// Must be a sequential cut: a recovery point cannot be placed inside a Fork branch (a
+    /// snapshot is global, so rolling one back would also roll back a concurrent sibling). The
+    /// body itself may contain any sequential/Decision/Fork content and nested recovery points.
+    /// </summary>
+    /// <param name="scopeId">Identifier for this recovery scope, used in the bracket events.</param>
+    /// <param name="configure">Builds the scope body over a single-token entry.</param>
+    /// <param name="maxRetries">Rollback-and-resume attempts before escalating. 0 (default) =
+    /// roll back then escalate immediately.</param>
+    public ActivityWorkflowBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, int maxRetries = 0)
+        => RecoveryPoint(scopeId, configure,
+            maxRetries == 0 ? RecoveryPolicy.EscalateImmediately : RecoveryPolicy.Retry(maxRetries));
+
+    /// <summary>
+    /// Wrap a single-entry / single-exit fragment in a recovery point with an explicit resume
+    /// <paramref name="policy"/> (retry count, backoff, retryable-failure predicate). See the other
+    /// overload for the rollback/escalate semantics and the sequential-cut requirement.
+    /// </summary>
+    /// <param name="scopeId">Identifier for this recovery scope, used in the bracket events.</param>
+    /// <param name="configure">Builds the scope body over a single-token entry.</param>
+    /// <param name="policy">How a failure inside the scope is resumed or escalated.</param>
+    public ActivityWorkflowBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, RecoveryPolicy policy)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+        if (_concurrencyDepth > 0)
+            throw new InvalidOperationException(
+                $"RecoveryPoint '{scopeId}' must be a sequential cut and cannot be placed inside a " +
+                "Fork branch; a snapshot is global, so rolling it back would also roll back a " +
+                "concurrent sibling. Place the recovery point around the Fork, or inside a single branch's own scope.");
+        if (policy == null)
+            throw new ArgumentNullException(nameof(policy));
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+
+        // Entry marker transition: captures the rollback anchor when it fires.
+        var enterActivity = new RecoveryPointEnterActivity(scopeId, $"{scopeId}_rp_enter_{suffix}", policy);
+        var enterTransition = _net.AddTransition<AutomaticTransition>(enterActivity.Id);
+        _net.RegisterTransitionActivity(enterActivity.Id, enterActivity);
+        _net.AddArc<NormalArc>(_currentOutput, enterTransition);
+
+        var scopeStart = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        _net.AddArc<NormalArc>(enterTransition, scopeStart);
+
+        // Body: build over the scope-start place using the same branch-scoped builder as Fork/Decision.
+        var scope = new BranchBuilder(this, scopeStart);
+        configure(scope);
+        var scopeEnd = scope.GetOutput();
+
+        // Exit marker transition: pops the frame on a clean exit.
+        var exitActivity = new RecoveryPointExitActivity(scopeId, $"{scopeId}_rp_exit_{suffix}");
+        var exitTransition = _net.AddTransition<AutomaticTransition>(exitActivity.Id);
+        _net.RegisterTransitionActivity(exitActivity.Id, exitActivity);
+        _net.AddArc<NormalArc>(scopeEnd, exitTransition);
+
+        var scopeExit = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        _net.AddArc<NormalArc>(exitTransition, scopeExit);
+
+        _currentOutput = scopeExit;
         return this;
     }
 
@@ -294,6 +365,15 @@ public class ActivityWorkflowBuilder
     /// Internal: Set current output place
     /// </summary>
     internal void SetCurrentOutput(Place place) => _currentOutput = place;
+
+    /// <summary>
+    /// Internal: mark that subsequent building happens inside a concurrent (Fork) region, so a
+    /// RecoveryPoint authored there is rejected as not being a sequential cut.
+    /// </summary>
+    internal void EnterConcurrentRegion() => _concurrencyDepth++;
+
+    /// <summary>Internal: leave a concurrent (Fork) region.</summary>
+    internal void ExitConcurrentRegion() => _concurrencyDepth--;
 
     /// <summary>
     /// Internal: Add arc to Petri net
@@ -492,7 +572,11 @@ public class ForkBuilder
         _parent.AddArc<NormalArc>(_forkTransition, branchStart);
 
         var branch = new BranchBuilder(_parent, branchStart);
-        configure(branch);
+        // A Fork branch runs concurrently with its siblings, so anything built inside it is in a
+        // concurrent region — a RecoveryPoint here would not be a sequential cut and is rejected.
+        _parent.EnterConcurrentRegion();
+        try { configure(branch); }
+        finally { _parent.ExitConcurrentRegion(); }
         _branches.Add(branch);
         return this;
     }
@@ -588,6 +672,21 @@ public class BranchBuilder
     public BranchBuilder Repeat(string repeatId, Action<RepeatBuilder> configure)
     {
         return WithBranchContext(() => _parent.Repeat(repeatId, configure));
+    }
+
+    /// <summary>
+    /// Add a recovery point within this branch. Allowed in a Decision (XOR) branch — only one
+    /// branch runs, so the entry is still a sequential cut — but rejected inside a Fork branch.
+    /// </summary>
+    public BranchBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, int maxRetries = 0)
+    {
+        return WithBranchContext(() => _parent.RecoveryPoint(scopeId, configure, maxRetries));
+    }
+
+    /// <summary>Add a recovery point with an explicit resume policy within this branch.</summary>
+    public BranchBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, RecoveryPolicy policy)
+    {
+        return WithBranchContext(() => _parent.RecoveryPoint(scopeId, configure, policy));
     }
 
     private BranchBuilder WithBranchContext(Action action)

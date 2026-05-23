@@ -64,7 +64,7 @@ public record TransitionCompletedEvent : WorkflowEvent
     public TimeSpan Duration { get; init; }
 }
 
-/// <summary>Published when an activity's Execute() throws. The instance transitions to Failed.</summary>
+/// <summary>Published when an activity's Execute() throws. The engine then begins compensation.</summary>
 public record TransitionFailedEvent : WorkflowEvent
 {
     public required string TransitionId { get; init; }
@@ -73,4 +73,92 @@ public record TransitionFailedEvent : WorkflowEvent
     public required string ErrorMessage { get; init; }
     public string? ErrorType { get; init; }
     public TimeSpan Duration { get; init; }
+}
+
+/// <summary>
+/// Published when the engine begins compensating after an unhandled activity failure.
+/// Marks the start of the backward (undo) pass over the event log.
+/// </summary>
+public record CompensationStartedEvent : WorkflowEvent
+{
+    /// <summary>Identity of the activity whose failure triggered compensation.</summary>
+    public required string FailedActivityId { get; init; }
+    public required string FailedTransitionId { get; init; }
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
+}
+
+/// <summary>Published after a single activity's Compensate() returns successfully.</summary>
+public record CompensatedEvent : WorkflowEvent
+{
+    public required string TransitionId { get; init; }
+    public required string ActivityId { get; init; }
+    public required string ActivityType { get; init; }
+}
+
+/// <summary>
+/// Published when a compensator itself throws. Compensation halts and the instance
+/// is left in CompensationFailed status for manual intervention.
+/// </summary>
+public record CompensationFailedEvent : WorkflowEvent
+{
+    public required string TransitionId { get; init; }
+    public required string ActivityId { get; init; }
+    public required string ActivityType { get; init; }
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
+}
+
+// ─── Recovery-point bracket events ───────────────────────────────────────────
+// These bracket the active recovery scopes over the log. The innermost unmatched
+// RecoveryPointEntered is the rollback anchor; a clean exit emits RecoveryPointExited.
+
+/// <summary>
+/// Published when a recovery scope is entered and the engine has captured its entry snapshot.
+/// EntrySequence is the log position the snapshot covers — the bound rollback compensates back to.
+/// </summary>
+public record RecoveryPointEnteredEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+    public long EntrySequence { get; init; }
+}
+
+/// <summary>Published when a recovery scope is exited cleanly and its frame is popped.</summary>
+public record RecoveryPointExitedEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+}
+
+/// <summary>
+/// Published when a failure inside a recovery scope is handled by rolling back to its entry
+/// snapshot (marking repaired, in-scope effects compensated) and resuming the scope body.
+/// </summary>
+public record RecoveryPointRolledBackEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+    public required string FailedActivityId { get; init; }
+
+    /// <summary>1-based number of the resume attempt this rollback begins.</summary>
+    public int AttemptNumber { get; init; }
+
+    /// <summary>Resume attempts still allowed after this one.</summary>
+    public int RemainingRetries { get; init; }
+
+    /// <summary>Backoff delay (ms) the policy waited before this attempt.</summary>
+    public long BackoffMs { get; init; }
+
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
+}
+
+/// <summary>
+/// Published when a recovery scope has exhausted its retry budget and the failure is escalated
+/// to the enclosing scope (or to a total abort if this was the outermost scope).
+/// </summary>
+public record RecoveryPointEscalatedEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+    public required string FailedActivityId { get; init; }
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
 }

@@ -134,8 +134,12 @@ static string BuildOutcomeLine(
     InMemoryWorkflowEventStore eventStore,
     string instanceId)
 {
-    if (instance.Status == VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.Failed)
-        return $"Result: FAILED — {instance.Error?.Message}";
+    // An unhandled activity exception now ends in Compensated / CompensationFailed (the engine
+    // rolls the workflow back), while Failed still covers deadlock. Treat all three as failures.
+    if (instance.Status is VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.Failed
+        or VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.Compensated
+        or VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.CompensationFailed)
+        return $"Result: FAILED ({instance.Status}) — {instance.Error?.Message}";
 
     var events = eventStore.LoadAsync(instanceId).GetAwaiter().GetResult();
     var transitions = events.OfType<VibeWorkflow.WorkflowNet.TransitionCompletedEvent>().ToList();

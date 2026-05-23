@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 namespace VibeWorkflow.PetriNet;
 
@@ -13,11 +14,20 @@ public abstract class Transition : Node
     public TimeSpan? Timeout { get; set; }
 
     /// <summary>
-    /// Check if this transition is enabled (all input places have sufficient tokens)
+    /// Check if this transition is enabled.
+    ///
+    /// Reset-net semantics: a <see cref="ResetArc"/> never participates in enabling — it
+    /// only drains its place when the transition fires. Enabling is decided by the normal
+    /// and read input arcs (which must have sufficient tokens) and the inhibitor arcs
+    /// (whose thresholds must hold). A transition whose only inputs are reset and/or
+    /// inhibitor arcs has no real trigger and is therefore never enabled (otherwise a
+    /// reset-only transition would fire perpetually).
     /// </summary>
-    public bool IsEnabled()
+    public bool IsEnabled(Marking marking)
     {
-        // Check all incoming arcs
+        ArgumentNullException.ThrowIfNull(marking);
+        var hasEnablingArc = false;
+
         foreach (var arc in IncomingArcs)
         {
             if (arc.Source is not Place sourcePlace)
@@ -26,14 +36,26 @@ public abstract class Transition : Node
                     $"Transition '{Id}' has incoming arc from non-Place node '{arc.Source.Id}'");
             }
 
-            // Check if arc can transfer (has enough tokens)
-            if (!arc.CanTransfer(sourcePlace))
+            // Reset arcs do not gate enabling — they fire-and-clear only.
+            if (arc is ResetArc)
+            {
+                continue;
+            }
+
+            if (arc is NormalArc or ReadArc)
+            {
+                hasEnablingArc = true;
+            }
+
+            // Normal/Read need enough tokens; Inhibitor needs its threshold to hold.
+            if (!arc.CanTransfer(marking.CountAt(sourcePlace)))
             {
                 return false;
             }
         }
 
-        return IncomingArcs.Count > 0; // Must have at least one input
+        // Must have at least one real trigger (normal or read input).
+        return hasEnablingArc;
     }
 
     /// <summary>
@@ -46,11 +68,14 @@ public abstract class Transition : Node
     }
 
     /// <summary>
-    /// Fire this transition (consume input tokens, produce output tokens)
+    /// Fire this transition against a marking: consume input tokens, produce output tokens.
+    /// Mutates the supplied <paramref name="marking"/> in place.
     /// </summary>
-    public void Fire()
+    public void Fire(Marking marking)
     {
-        if (!IsEnabled())
+        ArgumentNullException.ThrowIfNull(marking);
+
+        if (!IsEnabled(marking))
         {
             throw new InvalidOperationException(
                 $"Transition '{Id}' is not enabled and cannot fire");
@@ -60,18 +85,17 @@ public abstract class Transition : Node
         foreach (var arc in IncomingArcs)
         {
             var sourcePlace = (Place)arc.Source;
-            var targetPlace = this; // Intermediate - tokens are consumed
 
             // For normal arcs, consume tokens
             if (arc is NormalArc)
             {
-                sourcePlace.RemoveTokens(arc.Weight);
+                marking.RemoveTokens(sourcePlace, arc.Weight);
             }
             // Inhibitor and Read arcs don't consume
             // Reset arcs clear the place
             else if (arc is ResetArc)
             {
-                sourcePlace.Clear();
+                marking.Clear(sourcePlace);
             }
         }
 
@@ -84,18 +108,18 @@ public abstract class Transition : Node
                     $"Transition '{Id}' has outgoing arc to non-Place node '{arc.Target.Id}'");
             }
 
-            // Produce tokens based on arc type
+            // Only normal output arcs produce tokens. Reset/Read/Inhibitor arcs are
+            // input-side constructs and carry no output-production semantics here.
             if (arc is NormalArc)
             {
-                targetPlace.AddTokens(arc.Weight);
+                marking.AddTokens(targetPlace, arc.Weight);
             }
-            // Other arc types handle token production in their Transfer method
         }
     }
 
     public override string ToString()
     {
-        return $"{GetType().Name}({Id}, enabled={IsEnabled()})";
+        return $"{GetType().Name}({Id})";
     }
 }
 

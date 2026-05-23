@@ -158,12 +158,11 @@ internal static class SnapshotHelper
     /// <summary>Capture current instance marking and variables into a snapshot.</summary>
     internal static WorkflowSnapshot Capture(WorkflowInstance instance, long eventSequenceNumber)
     {
-        var marking = instance.Workflow.Places
-            .Where(p => p.TokenCount > 0)
+        var marking = instance.Marking.OccupiedPlaces()
             .Select(p => new PlaceMarking
             {
                 PlaceId = p.Id,
-                Tokens = p.Tokens
+                Tokens = instance.Marking.TokensAt(p)
                     .Select(t => new TokenSnapshot
                     {
                         TypeName = t.Data.TypeName,

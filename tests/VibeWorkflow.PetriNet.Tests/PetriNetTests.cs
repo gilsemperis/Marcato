@@ -34,19 +34,6 @@ public class PetriNetTests
     }
 
     [Fact]
-    public void AddPlace_WithInitialTokens_Should_CreateTokens()
-    {
-        // Arrange
-        var net = new PetriNet();
-
-        // Act
-        var place = net.AddPlace<NormalPlace>("p1", initialTokens: 3);
-
-        // Assert
-        place.TokenCount.Should().Be(3);
-    }
-
-    [Fact]
     public void AddTransition_Should_AddTransitionToNet()
     {
         // Arrange
@@ -177,12 +164,14 @@ public class PetriNetTests
     {
         // Arrange
         var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p1 = net.AddPlace<NormalPlace>("p1");
         var t1 = net.AddTransition<AutomaticTransition>("t1");
         net.AddArc<NormalArc>(p1, t1);
+        var marking = new Marking();
+        marking.AddTokens(p1, 1);
 
         // Act & Assert
-        net.IsEnabled(t1).Should().BeTrue();
+        net.IsEnabled(t1, marking).Should().BeTrue();
     }
 
     [Fact]
@@ -193,9 +182,10 @@ public class PetriNetTests
         var p1 = net.AddPlace<NormalPlace>("p1"); // No tokens
         var t1 = net.AddTransition<AutomaticTransition>("t1");
         net.AddArc<NormalArc>(p1, t1);
+        var marking = new Marking();
 
         // Act & Assert
-        net.IsEnabled(t1).Should().BeFalse();
+        net.IsEnabled(t1, marking).Should().BeFalse();
     }
 
     [Fact]
@@ -203,15 +193,17 @@ public class PetriNetTests
     {
         // Arrange
         var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p1 = net.AddPlace<NormalPlace>("p1");
         var p2 = net.AddPlace<NormalPlace>("p2"); // No tokens
         var t1 = net.AddTransition<AutomaticTransition>("t1");
         var t2 = net.AddTransition<AutomaticTransition>("t2");
         net.AddArc<NormalArc>(p1, t1);
         net.AddArc<NormalArc>(p2, t2);
+        var marking = new Marking();
+        marking.AddTokens(p1, 1);
 
         // Act
-        var enabled = net.GetEnabledTransitions().ToList();
+        var enabled = net.GetEnabledTransitions(marking).ToList();
 
         // Assert
         enabled.Should().HaveCount(1);
@@ -224,18 +216,20 @@ public class PetriNetTests
     {
         // Arrange
         var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p1 = net.AddPlace<NormalPlace>("p1");
         var p2 = net.AddPlace<NormalPlace>("p2");
         var t1 = net.AddTransition<AutomaticTransition>("t1");
         net.AddArc<NormalArc>(p1, t1);
         net.AddArc<NormalArc>(t1, p2);
+        var marking = new Marking();
+        marking.AddTokens(p1, 1);
 
         // Act
-        net.FireTransition(t1);
+        net.FireTransition(t1, marking);
 
         // Assert
-        p1.TokenCount.Should().Be(0);
-        p2.TokenCount.Should().Be(1);
+        marking.CountAt(p1).Should().Be(0);
+        marking.CountAt(p2).Should().Be(1);
     }
 
     [Fact]
@@ -243,37 +237,18 @@ public class PetriNetTests
     {
         // Arrange
         var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 2);
-        var p2 = net.AddPlace<NormalPlace>("p2", initialTokens: 3);
-
-        // Act
-        var marking = net.GetMarking();
-
-        // Assert
-        marking.Should().ContainKey("p1").WhoseValue.Should().Be(2);
-        marking.Should().ContainKey("p2").WhoseValue.Should().Be(3);
-    }
-
-    [Fact]
-    public void SetMarking_Should_UpdateTokenDistribution()
-    {
-        // Arrange
-        var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 2);
+        var p1 = net.AddPlace<NormalPlace>("p1");
         var p2 = net.AddPlace<NormalPlace>("p2");
-
-        var newMarking = new Dictionary<string, int>
-        {
-            { "p1", 0 },
-            { "p2", 5 }
-        };
+        var marking = new Marking();
+        marking.AddTokens(p1, 2);
+        marking.AddTokens(p2, 3);
 
         // Act
-        net.SetMarking(newMarking);
+        var counts = net.GetMarking(marking);
 
         // Assert
-        p1.TokenCount.Should().Be(0);
-        p2.TokenCount.Should().Be(5);
+        counts.Should().ContainKey("p1").WhoseValue.Should().Be(2);
+        counts.Should().ContainKey("p2").WhoseValue.Should().Be(3);
     }
 
     [Fact]

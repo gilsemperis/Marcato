@@ -13,11 +13,6 @@ public class Token
     public Guid Id { get; init; } = Guid.NewGuid();
 
     /// <summary>
-    /// Current place where the token resides
-    /// </summary>
-    public Place? CurrentPlace { get; internal set; }
-
-    /// <summary>
     /// Data payload carried by this token
     /// </summary>
     public TokenData Data { get; init; } = new();
@@ -56,7 +51,6 @@ public class Token
 
     public override string ToString()
     {
-        var place = CurrentPlace?.Id ?? "detached";
-        return $"Token({Id:N}@{place})";
+        return $"Token({Id:N})";
     }
 }

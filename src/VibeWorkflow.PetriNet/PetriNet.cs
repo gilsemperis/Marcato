@@ -39,9 +39,10 @@ public class PetriNet
     public IReadOnlyList<Arc> Arcs => _arcs.AsReadOnly();
 
     /// <summary>
-    /// Add a place to the Petri net
+    /// Add a place to the Petri net. Initial tokens are a marking concern, not a
+    /// topology concern — seed them into a <see cref="Marking"/> instead.
     /// </summary>
-    public TPlace AddPlace<TPlace>(string id, int initialTokens = 0) where TPlace : Place, new()
+    public TPlace AddPlace<TPlace>(string id) where TPlace : Place, new()
     {
         ArgumentNullException.ThrowIfNull(id);
 
@@ -51,12 +52,6 @@ public class PetriNet
         }
 
         var place = new TPlace { Id = id, ParentNet = this };
-        
-        if (initialTokens > 0)
-        {
-            place.AddTokens(initialTokens);
-        }
-
         _places.Add(place);
         return place;
     }
@@ -235,36 +230,39 @@ public class PetriNet
     }
 
     /// <summary>
-    /// Check if a transition is enabled
+    /// Check if a transition is enabled under the given marking
     /// </summary>
-    public bool IsEnabled(Transition transition)
+    public bool IsEnabled(Transition transition, Marking marking)
     {
         ArgumentNullException.ThrowIfNull(transition);
-        return transition.IsEnabled();
+        ArgumentNullException.ThrowIfNull(marking);
+        return transition.IsEnabled(marking);
     }
 
     /// <summary>
-    /// Get all currently enabled transitions
+    /// Get all transitions enabled under the given marking
     /// </summary>
-    public IEnumerable<Transition> GetEnabledTransitions()
+    public IEnumerable<Transition> GetEnabledTransitions(Marking marking)
     {
-        return _transitions.Where(t => t.IsEnabled());
+        ArgumentNullException.ThrowIfNull(marking);
+        return _transitions.Where(t => t.IsEnabled(marking));
     }
 
     /// <summary>
-    /// Fire a transition
+    /// Fire a transition against the given marking, mutating it in place
     /// </summary>
-    public void FireTransition(Transition transition)
+    public void FireTransition(Transition transition, Marking marking)
     {
         ArgumentNullException.ThrowIfNull(transition);
-        
+        ArgumentNullException.ThrowIfNull(marking);
+
         if (!_transitions.Contains(transition))
         {
             throw new InvalidOperationException(
                 $"Transition '{transition.Id}' does not belong to this Petri net");
         }
 
-        transition.Fire();
+        transition.Fire(marking);
     }
 
     /// <summary>
@@ -304,34 +302,21 @@ public class PetriNet
     }
 
     /// <summary>
-    /// Get current marking (token distribution)
+    /// Token counts for every place under the given marking (including zero-count places).
     /// </summary>
-    public Dictionary<string, int> GetMarking()
+    public Dictionary<string, int> GetMarking(Marking marking)
     {
-        return _places.ToDictionary(p => p.Id, p => p.TokenCount);
+        ArgumentNullException.ThrowIfNull(marking);
+        return _places.ToDictionary(p => p.Id, p => marking.CountAt(p));
     }
 
     /// <summary>
-    /// Set marking (token distribution)
+    /// Simulate the Petri net from the given marking until no transitions are enabled or
+    /// max steps is reached. Mutates <paramref name="marking"/> in place.
     /// </summary>
-    public void SetMarking(Dictionary<string, int> marking)
+    public SimulationResult Simulate(Marking marking, int maxSteps = 1000)
     {
-        foreach (var kvp in marking)
-        {
-            var place = GetPlace(kvp.Key);
-            place.Clear();
-            if (kvp.Value > 0)
-            {
-                place.AddTokens(kvp.Value);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Simulate the Petri net until no transitions are enabled or max steps is reached
-    /// </summary>
-    public SimulationResult Simulate(int maxSteps = 1000)
-    {
+        ArgumentNullException.ThrowIfNull(marking);
         if (maxSteps < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(maxSteps), "Max steps must be at least 1");
@@ -342,7 +327,7 @@ public class PetriNet
 
         while (stepsExecuted < maxSteps)
         {
-            var enabled = GetEnabledTransitions()
+            var enabled = GetEnabledTransitions(marking)
                 .OrderBy(t => t.Id, StringComparer.Ordinal)
                 .ToList();
 
@@ -358,21 +343,21 @@ public class PetriNet
                     break;
                 }
 
-                FireTransition(transition);
+                FireTransition(transition, marking);
                 firedTransitions.Add(transition.Id);
                 stepsExecuted++;
             }
         }
 
-        var hasTokensInNonTerminalPlaces = _places.Any(p => p.TokenCount > 0 && p.OutgoingArcs.Any());
+        var hasTokensInNonTerminalPlaces = _places.Any(p => marking.CountAt(p) > 0 && p.OutgoingArcs.Any());
         var maxStepsReached = stepsExecuted >= maxSteps;
-        var noEnabledTransitions = !GetEnabledTransitions().Any();
+        var noEnabledTransitions = !GetEnabledTransitions(marking).Any();
 
         return new SimulationResult
         {
             StepsExecuted = stepsExecuted,
             FiredTransitions = firedTransitions.AsReadOnly(),
-            FinalMarking = GetMarking(),
+            FinalMarking = GetMarking(marking),
             MaxStepsReached = maxStepsReached,
             IsCompleted = !maxStepsReached && noEnabledTransitions && !hasTokensInNonTerminalPlaces,
             IsDeadlocked = !maxStepsReached && noEnabledTransitions && hasTokensInNonTerminalPlaces

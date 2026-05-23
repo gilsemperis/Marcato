@@ -114,9 +114,9 @@ of concurrent state explicitly:
 **State machine total: ~50 states, ~90 explicit transitions** before any
 business logic is encoded.
 
-**VibeWorkflow definition ([PaymentRiskWorkflow.cs](PaymentRiskWorkflow.cs)):
+**VibeWorkflow definition** ([PaymentRiskWorkflow.cs](PaymentRiskWorkflow.cs)):
 68 lines, 0 explicit intermediate states, 0 "which services responded"
-tracking variables.**
+tracking variables.
 
 The Petri net engine handles all synchronization semantics automatically.
 Every new risk signal added to the fork costs one `Branch(...)` call —
