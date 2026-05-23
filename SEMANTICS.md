@@ -58,6 +58,7 @@ This document cross-references the VibeWorkflow execution engine implementation 
 The VibeWorkflow engine implements multiple arc semantics beyond basic Petri nets:
 
 **Standard (Normal) Arc:** Corresponds to van der Aalst definition - consumes one token per firing
+
 ```csharp
 // WorkflowEngine.cs: ExecuteTransition method
 if (arc is NormalArc)
@@ -68,6 +69,7 @@ if (arc is NormalArc)
 ```
 
 **Reset Arc:** Clears all tokens from input place (removes dormant tokens)
+
 ```csharp
 if (arc is ResetArc)
 {
@@ -76,6 +78,7 @@ if (arc is ResetArc)
 ```
 
 **Read Arc (Inhibitor-like):** Non-consuming observation - tests place state without consumption
+
 ```csharp
 if (arc is ReadArc)
 {
@@ -84,6 +87,7 @@ if (arc is ReadArc)
 ```
 
 **Inhibitor Arc:** Requires place to be EMPTY for transition to fire
+
 ```csharp
 if (arc is InhibitorArc)
 {
@@ -167,7 +171,8 @@ bool transitionEnabled = transition.Guard(contextData);
 bool arcEnabled = outputArc.Evaluate(outputData);
 ```
 
-**Convention:**
+#### Convention
+
 - **Transition Guard:** `Func<IDictionary<string, object>, bool>` - determines if transition can fire
 - **Arc Guard:** `Func<IDictionary<string, object>, bool>` - determines routing destination
 
@@ -238,7 +243,8 @@ This maps to colored token data while providing additional runtime context beyon
 
 The engine currently executes workflows correctly per basic Petri net semantics. VibeWorkflow can be extended with a soundness verification engine:
 
-**Definition 7 Requirements:**
+#### Definition 7 Requirements
+
 - **(i) Liveness:** Not yet verified - requires reachability analysis
 - **(ii) Proper Completion:** Currently ensured by sink place isolation (no outgoing arcs)
 - **(iii) No Dead Transitions:** Not yet verified - requires reachability analysis

@@ -1,6 +1,7 @@
 # VibeWorkflow - UML Class Design
 
 ## Overview
+
 This document presents the class design for a C# .NET 10 implementation of Workflow-nets (WF-nets) based on van der Aalst's Petri net approach to workflow management.
 
 ## Core Design Principles
@@ -209,18 +210,20 @@ classDiagram
 
 ### 2. Type Hierarchies
 
-**Design Rationale: Subtypes vs Enumerations**
+#### Design Rationale: Subtypes vs Enumerations
 
 This design uses **class hierarchies** instead of enumerations with type discriminators for several reasons:
 
-**Benefits of Subtypes:**
+#### Subtype Approach Benefits
+
 - **Encapsulated Behavior**: Each subtype contains its specific logic (e.g., `InhibitorArc.CanTransfer()` checks threshold)
 - **Type Safety**: Compiler ensures correct usage; can't accidentally call `MessageTransition`-specific methods on `AutomaticTransition`
 - **Extensibility**: Add new types without modifying existing code (Open/Closed Principle)
 - **Polymorphism**: Virtual methods enable customization without switch statements
 - **Cleaner Code**: No `switch(type)` blocks scattered throughout the codebase
 
-**Alternative (NOT Used):**
+#### Alternative Approach (Not Used)
+
 ```csharp
 // ❌ Enum-based approach (rejected)
 class Transition {
@@ -235,7 +238,8 @@ class Transition {
 }
 ```
 
-**Current Approach:**
+#### Implemented Approach
+
 ```csharp
 // ✅ Subtype-based approach (implemented)
 abstract class Transition {
@@ -290,7 +294,8 @@ classDiagram
     Place <|-- ImplicitPlace
 ```
 
-**Place Types:**
+##### Place Types
+
 - **NormalPlace**: Standard place for holding tokens
 - **SourcePlace**: WF-net source (initial place, no incoming arcs)
 - **SinkPlace**: WF-net sink (final place, no outgoing arcs)
@@ -345,7 +350,8 @@ classDiagram
     Transition <|-- SubWorkflowTransition
 ```
 
-**Transition Types:**
+##### Transition Types
+
 - **AutomaticTransition**: Fires immediately when enabled
 - **ManualTransition**: Requires explicit user action/approval
 - **TimedTransition**: Fires after delay or at scheduled time
@@ -397,7 +403,8 @@ classDiagram
     Arc <|-- ReadArc
 ```
 
-**Arc Types:**
+##### Arc Types
+
 - **NormalArc**: Standard arc, consumes tokens from source
 - **InhibitorArc**: Enables transition only if source has ≤ threshold tokens, doesn't consume
 - **ResetArc**: Removes all tokens from source place
@@ -436,7 +443,8 @@ classDiagram
     SplitJoinPattern <|-- ORSplitJoin
 ```
 
-**Split/Join Types:**
+##### Split/Join Types
+
 - **ANDSplitJoin**: Parallel execution (all branches)
 - **XORSplitJoin**: Exclusive choice (one branch)
 - **ORSplitJoin**: Multi-choice (subset of branches)
@@ -955,19 +963,22 @@ The design uses **two parallel hierarchies** for transitions:
 1. **Transition Subtypes** (AutomaticTransition, ManualTransition, etc.): Petri net nodes representing workflow steps
 2. **TransitionHandler Subtypes** (AutomaticTransitionHandler, ManualTransitionHandler, etc.): Execution strategy for each transition type
 
-**Relationship:**
+#### Relationship
+
 - Each `Transition` subtype has an `ITransitionHandler` instance that defines its execution behavior
 - `AutomaticTransition` typically uses `AutomaticTransitionHandler`
 - `ManualTransition` typically uses `ManualTransitionHandler`
 - This separation allows flexible composition (e.g., a `MessageTransition` could use a custom handler)
 
-**Why Two Hierarchies?**
+#### Why Two Hierarchies
+
 - **Petri Net Structure**: Transition subtypes define the workflow's control flow and topology
 - **Execution Logic**: Handlers encapsulate the runtime behavior (compensation, retries, timeouts)
 - **Extensibility**: New handler implementations can be created without changing transition types
 - **Testing**: Handlers can be mocked/stubbed for unit testing workflows
 
-**Example:**
+#### Example
+
 ```csharp
 // Create transition with specific handler
 var approvalTransition = new ManualTransition {
@@ -1398,14 +1409,16 @@ public class PetriNet {
 }
 ```
 
-**Benefits:**
+#### Collection Management Benefits
+
 - Clean encapsulation: callers cannot bypass `Add`/`Remove` methods
 - Efficient iteration: backing list provides O(1) random access
 - Type safety: compile-time enforcement of immutable surface
 - Event hooks: can add modification events/notifications if needed later
 - Thread-safe exposure: `AsReadOnly()` provides thread-safe wrapper
 
-**Applied to:**
+#### Applied To
+
 - `PetriNet`: Places, Transitions, Arcs
 - `Node`: IncomingArcs, OutgoingArcs  
 - `Place`: Tokens
@@ -1462,7 +1475,8 @@ var orderId = context.GetVariable<Token>("inputToken")
     .Data.GetValue<string>("orderId");
 ```
 
-**Benefits:**
+#### Token Implementation Benefits
+
 - Type-safe data access with generics
 - Serializable for persistence (JSON)
 - Flexible schema (add properties dynamically)
@@ -1499,7 +1513,7 @@ await workflowEngine.DeliverExternalEventAsync(
 );
 ```
 
-**Implementation: Hybrid Channel + TaskCompletionSource Pattern**
+#### Implementation: Hybrid Channel + TaskCompletionSource Pattern
 
 The design uses .NET Channels combined with TaskCompletionSource for optimal performance and correlation:
 
@@ -1602,7 +1616,8 @@ record EventWaiter {
 }
 ```
 
-**Benefits of This Approach:**
+#### Event Correlation Benefits
+
 - **Channel** provides high-performance buffering and thread-safe event ingestion
 - **TaskCompletionSource** enables precise per-workflow timeout and cancellation control
 - **Broadcast support**: Multiple workflow instances can wait for the same event
@@ -1610,7 +1625,8 @@ record EventWaiter {
 - **Decoupled processing**: Background processor runs independently of event delivery
 - **Testability**: Can mock either layer independently
 
-**Components:**
+#### Event Dispatcher Components
+
 - `ExternalEventDispatcher`: Routes events to waiting workflow instances using Channel-based processing
 - Correlation registry: Maps (eventType, correlationKey) → List<EventWaiter>
 - Timeout handling: Per-workflow timeout via CancellationTokenSource
@@ -1736,7 +1752,8 @@ switch (lastStep) {
 }
 ```
 
-**Benefits:**
+#### Execution Step Benefits
+
 - **Type Safety**: Strongly-typed access to domain-specific properties
 - **Rich History**: Capture business context beyond generic step data
 - **Pattern Matching**: Use C# pattern matching for step-specific logic
@@ -1744,7 +1761,8 @@ switch (lastStep) {
 - **Querying**: Filter history by specific step types
 - **Serialization**: Custom steps serialize to database with their properties
 
-**Implementation Notes:**
+#### Execution Step Notes
+
 - `ExecutionHistory.AddStep()` accepts any `ExecutionStep` subclass
 - `GetSteps<TStep>()` provides type-safe filtering
 - Persistence layer should handle polymorphic serialization (use discriminator column)
@@ -1827,7 +1845,8 @@ var v1Instances = await repository.GetInstancesByVersionAsync(
 );
 ```
 
-**Versioning Features:**
+#### Versioning Features
+
 - **Semantic versioning**: Major.Minor.Patch[-PreRelease][+Build] format
 - **Version history**: All versions retained; query by version or get latest
 - **Instance pinning**: Each workflow instance locked to its definition version
@@ -1835,14 +1854,16 @@ var v1Instances = await repository.GetInstancesByVersionAsync(
 - **Version metadata**: ChangeLog, CreatedBy, CreatedAt tracking
 - **Latest flag**: Quick access to current production version
 
-**Use Cases:**
+#### Versioning Use Cases
+
 - **Gradual rollout**: Deploy v2 while v1 instances complete
 - **A/B testing**: Run different versions for comparison
 - **Debugging**: Reproduce issues with specific version
 - **Compliance**: Audit which version processed each transaction
 - **Rollback**: Revert to previous version by marking as latest
 
-**NOT Supported (Migration):**
+#### Migration Limitations
+
 - Upgrading running instances from v1 → v2
 - Automatic state transformation between versions
 - Version compatibility checking beyond major version
@@ -1853,18 +1874,21 @@ var v1Instances = await repository.GetInstancesByVersionAsync(
 ## Next Steps
 
 ### Phase 1: Design Finalization (In Progress)
+
 1. ✅ Validate class structure against van der Aalst's principles
 2. ✅ Confirm design decisions (colored tokens, compensation, PostgreSQL, etc.)
 3. ✅ Replace enums with subtypes (Places, Transitions, Arcs, Split/Join patterns)
 4. ✅ Update ClassDesign.md with subtype diagrams and behavior
 
 ### Phase 2: Core Implementation
+
 5. Create C# .NET 10 solution structure
 6. Implement Petri Net foundation classes (Place, Transition, Arc, Token, TokenData)
 7. Implement WorkflowNet specialization with WF-net validation
 8. Implement soundness verification engine (reachability analysis)
 
 ### Phase 3: Workflow Engine
+
 9. Implement workflow engine and execution
 10. Implement state management (PostgreSQL + in-memory)
 11. Implement transition handlers and execution options
@@ -1872,17 +1896,20 @@ var v1Instances = await repository.GetInstancesByVersionAsync(
 13. Add compensation/saga support
 
 ### Phase 4: Developer Experience
+
 14. Implement fluent builder API (PetriNetBuilder, WorkflowBuilder)
 15. Implement YAML workflow definition support
 16. Add workflow pattern detection and analysis
 
 ### Phase 5: Service Layer
+
 17. Create containerized workflow service
 18. Implement multi-workflow orchestration
 19. Add REST API endpoints
 20. Add monitoring and observability
 
 ### Phase 6: Testing & Documentation
+
 21. Comprehensive unit and integration tests
 22. Example workflows and tutorials
 23. API documentation

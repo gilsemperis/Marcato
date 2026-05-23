@@ -23,18 +23,24 @@ The van der Aalst papers have been successfully extracted using pdfplumber with 
 ## Key Definitions Extracted
 
 ### Transition Enabling (Definition 1)
+
 "A transition t is said to be enabled if each input place p of t contains at least one token."
 
 ### Transition Firing (Definition 1)
+
 "If transition t fires, then t consumes one token from each input place p of t and produces one token in each output place p of t."
 
 ### WF-net (Definition 6)
+
 A Petri net PN = (P, T, F) is a WF-net if:
+
 1. Has source place i (no incoming arcs) and sink place o (no outgoing arcs)
 2. Adding transition t* connecting o→i makes the net strongly connected
 
 ### Sound WF-net (Definition 7)
+
 A WF-net is sound if:
+
 1. **Liveness:** Every reachable state can progress to completion
 2. **Proper Completion:** Only the sink place has tokens at completion
 3. **No Dead Transitions:** Every task can eventually execute
@@ -53,6 +59,7 @@ The VibeWorkflow engine has been verified to implement:
 ## Code Comments Added
 
 The `WorkflowEngine.cs` file has been updated with:
+
 - Detailed class-level documentation of van der Aalst semantics
 - Inline comments mapping code sections to specific definitions
 - Citations to paper sections for each semantic concept
@@ -73,6 +80,7 @@ The `WorkflowEngine.cs` file has been updated with:
 ## Next Steps
 
 Future enhancements (not required for core semantics):
+
 - Soundness verification engine (reachability analysis)
 - Dead code detection engine
 - State persistence layer

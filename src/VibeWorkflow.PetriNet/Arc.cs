@@ -70,14 +70,10 @@ public abstract class Arc
     }
 
     /// <summary>
-    /// Check if tokens can be transferred through this arc
+    /// Whether this arc's token requirement is satisfied given the number of tokens
+    /// available in its source place (read from the active <see cref="Marking"/>).
     /// </summary>
-    public abstract bool CanTransfer(Place place);
-
-    /// <summary>
-    /// Transfer tokens through this arc
-    /// </summary>
-    public abstract void Transfer(Place source, Place target, int tokenCount);
+    public abstract bool CanTransfer(int availableTokens);
 
     public override string ToString()
     {
@@ -90,32 +86,7 @@ public abstract class Arc
 /// </summary>
 public class NormalArc : Arc
 {
-    public override bool CanTransfer(Place place)
-    {
-        return place.TokenCount >= Weight;
-    }
-
-    public override void Transfer(Place source, Place target, int tokenCount)
-    {
-        if (tokenCount < 0)
-        {
-            throw new ArgumentException("Token count cannot be negative", nameof(tokenCount));
-        }
-
-        if (!CanTransfer(source))
-        {
-            throw new InvalidOperationException(
-                $"Cannot transfer through arc: source place '{source.Id}' has insufficient tokens");
-        }
-
-        // Remove tokens from source
-        var tokensToTransfer = source.Tokens.Take(tokenCount).ToList();
-        foreach (var token in tokensToTransfer)
-        {
-            source.RemoveToken(token);
-            target.AddToken(token);
-        }
-    }
+    public override bool CanTransfer(int availableTokens) => availableTokens >= Weight;
 }
 
 /// <summary>
@@ -129,41 +100,30 @@ public class InhibitorArc : Arc
     /// </summary>
     public int InhibitorThreshold { get; set; } = 0;
 
-    public override bool CanTransfer(Place place)
-    {
-        // Inhibitor arc is "active" when place has FEW tokens
-        return place.TokenCount <= InhibitorThreshold;
-    }
-
-    public override void Transfer(Place source, Place target, int tokenCount)
-    {
-        // Inhibitor arcs don't transfer tokens - they only affect enablement
-        // When transition fires, inhibitor arcs just need to be checked (CanTransfer)
-        // No actual token movement
-    }
+    // Inhibitor arc is "active" (allows firing) when its place holds FEW enough tokens.
+    public override bool CanTransfer(int availableTokens) => availableTokens <= InhibitorThreshold;
 }
 
 /// <summary>
-/// Reset arc - removes all tokens from source place
+/// Reset arc - removes ALL tokens from the source place when the transition fires,
+/// regardless of how many tokens are present (including zero). Never gates enabling.
 /// </summary>
 public class ResetArc : Arc
 {
     /// <summary>
-    /// Whether to preserve token data when resetting
+    /// When true, the data carried by the cleared tokens is captured and merged into
+    /// the firing transition's input data, so the cancelling activity and downstream
+    /// steps can observe what was in flight when the place was drained (useful for
+    /// compensation and audit). When false, the cleared tokens are discarded.
+    ///
+    /// Only takes effect in the WorkflowNet engine, which has a token-data pipeline;
+    /// the core <see cref="Transition.Fire()"/> path has no data merge target and
+    /// always discards.
     /// </summary>
     public bool PreserveTokenData { get; set; } = false;
 
-    public override bool CanTransfer(Place place)
-    {
-        // Reset arc can always fire
-        return true;
-    }
-
-    public override void Transfer(Place source, Place target, int tokenCount)
-    {
-        // Remove ALL tokens from source (ignoring tokenCount parameter)
-        source.Clear();
-    }
+    // Reset arc never gates enabling; it drains its place when the transition fires.
+    public override bool CanTransfer(int availableTokens) => true;
 }
 
 /// <summary>
@@ -176,24 +136,6 @@ public class ReadArc : Arc
     /// </summary>
     public bool CreateCopy { get; set; } = false;
 
-    public override bool CanTransfer(Place place)
-    {
-        return place.TokenCount >= Weight;
-    }
-
-    public override void Transfer(Place source, Place target, int tokenCount)
-    {
-        // Read arc doesn't move tokens - just checks they exist
-        // If CreateCopy is true, we duplicate tokens to target without removing from source
-        if (CreateCopy)
-        {
-            var tokensToRead = source.Tokens.Take(tokenCount).ToList();
-            foreach (var token in tokensToRead)
-            {
-                var copy = token.Clone();
-                target.AddToken(copy);
-            }
-        }
-        // Otherwise, no action needed - tokens stay in source
-    }
+    // Read (test) arc: requires tokens to be present but never consumes them.
+    public override bool CanTransfer(int availableTokens) => availableTokens >= Weight;
 }

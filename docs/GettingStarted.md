@@ -9,6 +9,7 @@ VibeWorkflow is a .NET workflow engine built on Petri net theory (specifically W
 ### 1. Activities
 
 Activities are the basic units of work in a workflow. Each activity:
+
 - Extends the `Activity` base class
 - Implements `Execute(IActivityContext context, IToken incomingToken)` returning `Task<TokenData>`
 - Is **stateless** — context and token data arrive as parameters, not injected fields
@@ -34,7 +35,7 @@ public class SendEmailActivity : Activity
 }
 ```
 
-**Key helpers available inside `Execute`:**
+#### Key Helpers Inside Execute
 
 - `CopyData(incomingToken)` — returns a copy of the incoming token data as a `TokenData` starting point
 - `Log(context, message)` — appends a timestamped entry to the workflow execution log

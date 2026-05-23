@@ -16,7 +16,7 @@ public abstract class Activity
 }
 ```
 
-**`Execute(IActivityContext context, IToken incomingToken)`**
+### Execute(IActivityContext context, IToken incomingToken)
 
 The sole method to implement. Receives workflow metadata via `context` and the incoming token via `incomingToken`. Returns a `TokenData` representing the outgoing token.
 
@@ -26,7 +26,7 @@ Activities are **stateless** — all per-execution state arrives as parameters, 
 
 **`Log(context, message)`** — appends a timestamped `[yyyy-MM-dd HH:mm:ss.fff] <ActivityId>: <message>` entry to `context.ExecutionLog`. Entries are visible in `instance.ExecutionLog` and in `TransitionCompletedEvent.OutputData`.
 
-**Minimal example:**
+#### Example
 
 ```csharp
 public class SendEmailActivity : Activity
@@ -106,7 +106,7 @@ public class WorkflowEngine
 
 **`ExecuteToCompletion`** — fires enabled transitions repeatedly until the workflow reaches a completed or failed state. Returns the same instance for fluent chaining. Publishes `WorkflowStartedEvent` on entry and `WorkflowCompletedEvent` / `WorkflowFailedEvent` on exit.
 
-**Usage with event store and snapshots:**
+### Usage with event store and snapshots
 
 ```csharp
 var eventStore = new InMemoryWorkflowEventStore();
@@ -137,14 +137,14 @@ public interface IWorkflowEventStore
 }
 ```
 
-**Built-in implementations:**
+### Built-in implementations
 
 | Class | Use |
 | --- | --- |
 | `InMemoryWorkflowEventStore` | Tests and development |
 | `NullWorkflowEventStore` | Default no-op (no-arg `WorkflowEngine` constructor) |
 
-**Event types published by the engine:**
+#### Event types
 
 | Event | When published |
 | --- | --- |
@@ -187,7 +187,7 @@ public interface ISnapshotStore
 }
 ```
 
-**Built-in implementations:**
+### Implementations
 
 | Class | Use |
 | --- | --- |
@@ -207,7 +207,7 @@ public interface ISnapshotPolicy
 }
 ```
 
-**Built-in policies:**
+### Built-in policies
 
 | Class | Behaviour |
 | --- | --- |
@@ -256,7 +256,6 @@ Adds an activity requiring manual intervention (backed by a `ManualTransition`).
 public ActivityWorkflowBuilder ManualActivity(Activity activity, string requiredRole)
 ```
 
-**Usage:**
 ```csharp
 .ManualActivity(new ApproveRequestActivity(), "manager")
 ```
@@ -269,7 +268,6 @@ Adds an activity with a configurable delay before execution (backed by a `TimedT
 public ActivityWorkflowBuilder TimedActivity(Activity activity, TimeSpan delay)
 ```
 
-**Usage:**
 ```csharp
 .TimedActivity(new RetryActivity(), TimeSpan.FromMinutes(5))
 ```
@@ -285,7 +283,6 @@ public ActivityWorkflowBuilder MessageActivity(
     string correlationKey)
 ```
 
-**Usage:**
 ```csharp
 .MessageActivity(new ProcessWebhookActivity(), "PaymentReceived", "orderId")
 ```
@@ -298,7 +295,6 @@ AND-split: all branches execute concurrently and synchronize at the implicit joi
 public ActivityWorkflowBuilder Fork(Action<ForkBuilder> configureFork)
 ```
 
-**Usage:**
 ```csharp
 .Fork(fork => fork
     .Branch(b => b.Activity(new FetchDataA()))
@@ -318,7 +314,6 @@ public ActivityWorkflowBuilder Decision(
     Action<DecisionBuilder> configureDecision)
 ```
 
-**Usage:**
 ```csharp
 .Decision("check-status", decision => decision
     .Then(ctx => ctx.TryGetValue("status", out var s) && s.ToString() == "approved",
@@ -337,7 +332,6 @@ public ActivityWorkflowBuilder Repeat(
     Action<RepeatBuilder> configure)
 ```
 
-**Usage:**
 ```csharp
 .Repeat("process-items", repeat => repeat
     .While(
@@ -364,7 +358,6 @@ public ActivityWorkflowBuilder SubWorkflow(
 | `childWorkflow` | A fully-built `WorkflowNet` definition to execute as the sub-workflow  |
 | `engine`        | The `WorkflowEngine` instance to use for the child execution           |
 
-**Usage:**
 ```csharp
 var fraudCheckWorkflow = new ActivityWorkflowBuilder("fraud-check")
     .Activity(new RunFraudModel())
@@ -381,29 +374,6 @@ var parent = new ActivityWorkflowBuilder("order-processing")
 Equivalent to `.Activity(new SubWorkflowActivity(childWorkflow, engine))` — use the latter when you need to configure `Id` or `DisplayName` directly.
 
 If the child workflow fails, the exception propagates and the parent transitions to `Failed`.
-
----
-
-## SubWorkflowActivity
-
-Runs a complete child workflow as an `Activity`. Produced by `.SubWorkflow()` on the builder, or instantiated directly for more control.
-
-```csharp
-public class SubWorkflowActivity : Activity
-{
-    public SubWorkflowActivity(WorkflowNet childWorkflow, WorkflowEngine engine)
-}
-```
-
-**Behaviour:**
-
-- Passes the parent's incoming token data as `initialData` to the child workflow.
-- On success, returns the token sitting in the child's sink place as output — downstream parent steps see the child's results.
-- On child failure (`WorkflowInstanceStatus.Failed`), throws `InvalidOperationException` wrapping the child's `Error`, causing the parent to fail.
-
-**Nesting:** `SubWorkflowActivity` instances may themselves contain `SubWorkflowActivity` steps, enabling arbitrarily deep composition.
-
----
 
 ### End()
 
@@ -437,6 +407,27 @@ Replace the implicit no-op start/end transitions with real activities.
 public ActivityWorkflowBuilder WithStartActivity(Activity activity)
 public ActivityWorkflowBuilder WithEndActivity(Activity activity)
 ```
+
+---
+
+## SubWorkflowActivity
+
+Runs a complete child workflow as an `Activity`. Produced by `.SubWorkflow()` on the builder, or instantiated directly for more control.
+
+```csharp
+public class SubWorkflowActivity : Activity
+{
+    public SubWorkflowActivity(WorkflowNet childWorkflow, WorkflowEngine engine)
+}
+```
+
+### Behaviour
+
+- Passes the parent's incoming token data as `initialData` to the child workflow.
+- On success, returns the token sitting in the child's sink place as output — downstream parent steps see the child's results.
+- On child failure (`WorkflowInstanceStatus.Failed`), throws `InvalidOperationException` wrapping the child's `Error`, causing the parent to fail.
+
+**Nesting:** `SubWorkflowActivity` instances may themselves contain `SubWorkflowActivity` steps, enabling arbitrarily deep composition.
 
 ---
 

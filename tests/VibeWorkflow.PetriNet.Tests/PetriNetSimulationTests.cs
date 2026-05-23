@@ -10,7 +10,7 @@ public class PetriNetSimulationTests
     {
         // Arrange: p1 -> t1 -> p2 -> t2 -> p3 (p3 terminal)
         var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p1 = net.AddPlace<NormalPlace>("p1");
         var p2 = net.AddPlace<NormalPlace>("p2");
         var p3 = net.AddPlace<NormalPlace>("p3");
         var t1 = net.AddTransition<AutomaticTransition>("t1");
@@ -21,8 +21,11 @@ public class PetriNetSimulationTests
         net.AddArc<NormalArc>(p2, t2);
         net.AddArc<NormalArc>(t2, p3);
 
+        var marking = new Marking();
+        marking.AddTokens(p1, 1);
+
         // Act
-        var result = net.Simulate();
+        var result = net.Simulate(marking);
 
         // Assert
         result.IsCompleted.Should().BeTrue();
@@ -40,14 +43,17 @@ public class PetriNetSimulationTests
     {
         // Arrange: p1 -> t1 -> p1 (infinite loop)
         var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p1 = net.AddPlace<NormalPlace>("p1");
         var t1 = net.AddTransition<AutomaticTransition>("t1");
 
         net.AddArc<NormalArc>(p1, t1);
         net.AddArc<NormalArc>(t1, p1);
 
+        var marking = new Marking();
+        marking.AddTokens(p1, 1);
+
         // Act
-        var result = net.Simulate(maxSteps: 3);
+        var result = net.Simulate(marking, maxSteps: 3);
 
         // Assert
         result.MaxStepsReached.Should().BeTrue();
@@ -63,7 +69,7 @@ public class PetriNetSimulationTests
     {
         // Arrange: p1 has token but no enabled transitions
         var net = new PetriNet();
-        var p1 = net.AddPlace<NormalPlace>("p1", initialTokens: 1);
+        var p1 = net.AddPlace<NormalPlace>("p1");
         var p2 = net.AddPlace<NormalPlace>("p2");
         var t1 = net.AddTransition<AutomaticTransition>("t1");
 
@@ -71,8 +77,11 @@ public class PetriNetSimulationTests
         net.AddArc<NormalArc>(p1, t1);
         net.AddArc<NormalArc>(p2, t1);
 
+        var marking = new Marking();
+        marking.AddTokens(p1, 1);
+
         // Act
-        var result = net.Simulate();
+        var result = net.Simulate(marking);
 
         // Assert
         result.IsDeadlocked.Should().BeTrue();
