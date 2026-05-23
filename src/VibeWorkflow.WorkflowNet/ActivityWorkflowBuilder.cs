@@ -223,6 +223,18 @@ public class ActivityWorkflowBuilder
     /// <param name="maxRetries">Rollback-and-resume attempts before escalating. 0 (default) =
     /// roll back then escalate immediately.</param>
     public ActivityWorkflowBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, int maxRetries = 0)
+        => RecoveryPoint(scopeId, configure,
+            maxRetries == 0 ? RecoveryPolicy.EscalateImmediately : RecoveryPolicy.Retry(maxRetries));
+
+    /// <summary>
+    /// Wrap a single-entry / single-exit fragment in a recovery point with an explicit resume
+    /// <paramref name="policy"/> (retry count, backoff, retryable-failure predicate). See the other
+    /// overload for the rollback/escalate semantics and the sequential-cut requirement.
+    /// </summary>
+    /// <param name="scopeId">Identifier for this recovery scope, used in the bracket events.</param>
+    /// <param name="configure">Builds the scope body over a single-token entry.</param>
+    /// <param name="policy">How a failure inside the scope is resumed or escalated.</param>
+    public ActivityWorkflowBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, RecoveryPolicy policy)
     {
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
@@ -231,13 +243,13 @@ public class ActivityWorkflowBuilder
                 $"RecoveryPoint '{scopeId}' must be a sequential cut and cannot be placed inside a " +
                 "Fork branch; a snapshot is global, so rolling it back would also roll back a " +
                 "concurrent sibling. Place the recovery point around the Fork, or inside a single branch's own scope.");
-        if (maxRetries < 0)
-            throw new ArgumentOutOfRangeException(nameof(maxRetries), "maxRetries cannot be negative");
+        if (policy == null)
+            throw new ArgumentNullException(nameof(policy));
 
         var suffix = Guid.NewGuid().ToString("N")[..8];
 
         // Entry marker transition: captures the rollback anchor when it fires.
-        var enterActivity = new RecoveryPointEnterActivity(scopeId, $"{scopeId}_rp_enter_{suffix}", maxRetries);
+        var enterActivity = new RecoveryPointEnterActivity(scopeId, $"{scopeId}_rp_enter_{suffix}", policy);
         var enterTransition = _net.AddTransition<AutomaticTransition>(enterActivity.Id);
         _net.RegisterTransitionActivity(enterActivity.Id, enterActivity);
         _net.AddArc<NormalArc>(_currentOutput, enterTransition);
@@ -669,6 +681,12 @@ public class BranchBuilder
     public BranchBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, int maxRetries = 0)
     {
         return WithBranchContext(() => _parent.RecoveryPoint(scopeId, configure, maxRetries));
+    }
+
+    /// <summary>Add a recovery point with an explicit resume policy within this branch.</summary>
+    public BranchBuilder RecoveryPoint(string scopeId, Action<BranchBuilder> configure, RecoveryPolicy policy)
+    {
+        return WithBranchContext(() => _parent.RecoveryPoint(scopeId, configure, policy));
     }
 
     private BranchBuilder WithBranchContext(Action action)

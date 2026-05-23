@@ -1,6 +1,6 @@
 # Error Recovery, Compensation, and Cancellation — Design Note
 
-Status: **Phases 1–2 implemented** (see §9); Phases 3–4 still design. The recovery scope construct
+Status: **Phases 1–3 implemented** (see §9); Phase 4 still design. The recovery scope construct
 is named **`RecoveryPoint`**; this note pins down the *semantics*.
 
 Phase 1 shipped: `Activity.Compensate()` + `WorkflowError`, the engine total-abort path,
@@ -16,8 +16,17 @@ the scope's retry budget allows, or escalates outward — degenerating to the Ph
 when no scope is active. The total-abort path is now the "no anchor" branch of that one driver.
 
 `maxRetries` defaults to **0** (roll back, then escalate immediately — the literal "Phase 2 =
-rollback + escalate"). `maxRetries > 0` exercises the resume machinery now; richer *resume policy*
-(backoff, route-to-alternate-exit) is the Phase 3 work.
+rollback + escalate"). `maxRetries > 0` exercises the resume machinery.
+
+Phase 3 shipped: the bare `maxRetries` count is now backed by a first-class **`RecoveryPolicy`**
+passed to `RecoveryPoint`. A policy carries the attempt budget, a **per-attempt backoff** (the
+engine waits the computed delay before re-arming forward firing), and an **`isRetryable`
+predicate** that classifies a failure — a non-retryable (permanent) failure escalates immediately
+even with attempts remaining. Factories: `RecoveryPolicy.EscalateImmediately` (the default),
+`Retry(n, backoff?, isRetryable?)`, `FixedDelay(n, delay)`, `ExponentialBackoff(n, baseDelay)`.
+The `int maxRetries` overload still works and maps to `Retry(n)`. **Route-to-alternate-exit is
+deliberately not a policy** — see the open question; it would reintroduce the rejected inline
+`.OnError(…)` failure path.
 
 Terminal status of a total abort depends on whether real compensation was possible —
 `Compensated` is a positive claim that the system rolled itself back, so it is only used when at
@@ -232,8 +241,11 @@ A retry produces a *new* `RecoveryPointEntered/Exited` bracket, so the log grows
    single `RunRecoveryAsync` driver (total abort = the "no anchor" branch); staged compensation
    undoes each effect at most once (tracked per instance) so escalation never double-compensates.
    A minimal `maxRetries` knob (default 0) gates resume so the path is testable.
-3. Retry budget / resume **policy** on the `RecoveryPoint` — backoff, route-to-alternate-exit,
-   escalate-immediately. (`maxRetries` is the count; this phase adds the policy expressiveness.)
+3. ✅ Retry budget / resume **policy** on the `RecoveryPoint` via `RecoveryPolicy`: attempt budget,
+   per-attempt backoff (fixed/exponential), and an `isRetryable` predicate (transient → resume,
+   permanent → escalate). `escalate-immediately` is the default. **Route-to-alternate-exit is
+   excluded by design** — it reintroduces the rejected inline `.OnError(…)` failure path; forward
+   routing on a non-error condition stays with reset-arc cancellation.
 4. (Only if needed) scoped snapshots for rollback-inside-concurrency.
 
 Reset-arc cancellation is **independent of all of the above** and already exists; this note does
@@ -245,8 +257,13 @@ not change it beyond narrowing its documented purpose.
   `RecoveryPoint("id", scope => scope.Activity(...)...)`, reusing the `BranchBuilder` pattern so
   any sequential/Fork/Decision content nests inside. The rejected `.Body(...).OnError(...)` split
   is *not* used — the failure path is implicit (compensate + rollback), not authored inline.
-- **Resume policy expressiveness** — retry-N-with-backoff vs. route-to-alternate-exit vs.
-  escalate-immediately. Start with escalate + optional retry-N.
+- **Resume policy expressiveness** — *resolved (Phase 3).* `RecoveryPolicy` supports
+  escalate-immediately (default), retry-N, retry-N-with-backoff (fixed/exponential), and a
+  retryable-failure predicate. **Route-to-alternate-exit was excluded**: it reintroduces the
+  rejected inline `.Body(…).OnError(…)` failure path. The same forward-routing need on a non-error
+  condition (timeout/race) is already served by reset-arc cancellation, which is in the net and
+  analyzable; an error-driven alternate exit, if ever wanted, would be a separate explicit
+  construct rather than a resume policy.
 - **Compensation of the failed activity itself** — by definition it did not `Complete`, so it is
   not in the compensation set; partial effects are the activity's own responsibility (its
   `Execute` should be transactional or self-cleaning).

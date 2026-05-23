@@ -137,7 +137,16 @@ public record RecoveryPointRolledBackEvent : WorkflowEvent
 {
     public required string ScopeId { get; init; }
     public required string FailedActivityId { get; init; }
+
+    /// <summary>1-based number of the resume attempt this rollback begins.</summary>
+    public int AttemptNumber { get; init; }
+
+    /// <summary>Resume attempts still allowed after this one.</summary>
     public int RemainingRetries { get; init; }
+
+    /// <summary>Backoff delay (ms) the policy waited before this attempt.</summary>
+    public long BackoffMs { get; init; }
+
     public required string ErrorMessage { get; init; }
     public string? ErrorType { get; init; }
 }

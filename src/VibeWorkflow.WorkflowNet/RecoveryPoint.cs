@@ -17,21 +17,21 @@ namespace VibeWorkflow.WorkflowNet;
 // scope, the innermost frame is the rollback anchor.
 
 /// <summary>
-/// Entry marker for a recovery scope. Carries the scope id and the retry budget so the
+/// Entry marker for a recovery scope. Carries the scope id and the resume policy so the
 /// engine can build the recovery frame when this transition fires. Pass-through on data.
 /// </summary>
 internal sealed class RecoveryPointEnterActivity : Activity
 {
     public string ScopeId { get; }
 
-    /// <summary>How many times the scope may be rolled back and resumed before escalating.</summary>
-    public int MaxRetries { get; }
+    /// <summary>How a failure inside this scope is resumed or escalated.</summary>
+    public RecoveryPolicy Policy { get; }
 
-    public RecoveryPointEnterActivity(string scopeId, string activityId, int maxRetries)
+    public RecoveryPointEnterActivity(string scopeId, string activityId, RecoveryPolicy policy)
     {
         ScopeId = scopeId;
         Id = activityId;
-        MaxRetries = maxRetries;
+        Policy = policy;
     }
 
     public override Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
@@ -77,8 +77,11 @@ internal sealed class RecoveryFrame
     /// <summary>The entry snapshot — the marking this scope rolls back to.</summary>
     public WorkflowSnapshot Snapshot { get; }
 
-    /// <summary>Remaining rollback-and-resume attempts before this scope escalates.</summary>
-    public int RemainingRetries { get; set; }
+    /// <summary>How a failure inside this scope is resumed or escalated.</summary>
+    public RecoveryPolicy Policy { get; }
+
+    /// <summary>Rollback-and-resume attempts already made for this scope.</summary>
+    public int AttemptsMade { get; set; }
 
     /// <summary>
     /// Compensate only events with a sequence number strictly greater than this when
@@ -87,11 +90,11 @@ internal sealed class RecoveryFrame
     /// </summary>
     public long CompensationFloor { get; set; }
 
-    public RecoveryFrame(string scopeId, WorkflowSnapshot snapshot, int maxRetries)
+    public RecoveryFrame(string scopeId, WorkflowSnapshot snapshot, RecoveryPolicy policy)
     {
         ScopeId = scopeId;
         Snapshot = snapshot;
-        RemainingRetries = maxRetries;
+        Policy = policy;
         CompensationFloor = snapshot.EventSequenceNumber;
     }
 }

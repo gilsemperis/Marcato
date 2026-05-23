@@ -479,7 +479,7 @@ public class WorkflowEngine
             // The snapshot's sequence number is the enter transition's completion — everything
             // produced inside the scope has a higher sequence and is undone on rollback.
             var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence);
-            instance.PushRecoveryFrame(new RecoveryFrame(enter.ScopeId, snapshot, enter.MaxRetries));
+            instance.PushRecoveryFrame(new RecoveryFrame(enter.ScopeId, snapshot, enter.Policy));
 
             await AppendAsync(instance, new RecoveryPointEnteredEvent
             {
@@ -722,19 +722,23 @@ public class WorkflowEngine
                 return false;
             }
 
-            // Roll back to this anchor and resume if the budget allows.
-            if (anchor.RemainingRetries > 0)
+            // Roll back to this anchor and resume if the policy allows another attempt for this failure.
+            var nextAttempt = anchor.AttemptsMade + 1;
+            if (anchor.Policy.ShouldResume(nextAttempt, error))
             {
-                anchor.RemainingRetries--;
+                anchor.AttemptsMade = nextAttempt;
                 RestoreMarking(instance, anchor.Snapshot);
 
+                var backoff = anchor.Policy.BackoffFor(nextAttempt);
                 await AppendAsync(instance, new RecoveryPointRolledBackEvent
                 {
                     WorkflowInstanceId = instance.Id,
                     WorkflowName = instance.Workflow.Name ?? string.Empty,
                     ScopeId = anchor.ScopeId,
                     FailedActivityId = error.FailedActivityId,
-                    RemainingRetries = anchor.RemainingRetries,
+                    AttemptNumber = nextAttempt,
+                    RemainingRetries = Math.Max(0, anchor.Policy.MaxAttempts - nextAttempt),
+                    BackoffMs = (long)backoff.TotalMilliseconds,
                     ErrorMessage = error.Exception.Message,
                     ErrorType = error.Exception.GetType().Name
                 });
@@ -742,13 +746,20 @@ public class WorkflowEngine
                 // The resumed attempt produces fresh events; advance the floor past this failed
                 // attempt so a later rollback of the same scope does not re-undo it.
                 anchor.CompensationFloor = instance.LastEventSequence;
+
+                // Wait out the backoff before re-arming forward firing.
+                if (backoff > TimeSpan.Zero)
+                    await Task.Delay(backoff);
+
                 instance.Status = WorkflowInstanceStatus.Running;
-                _logger.LogInformation("Recovery point '{ScopeId}' rolled back; {Retries} retries left",
-                    anchor.ScopeId, anchor.RemainingRetries);
+                _logger.LogInformation(
+                    "Recovery point '{ScopeId}' rolled back for attempt {Attempt} (backoff {Backoff} ms)",
+                    anchor.ScopeId, nextAttempt, backoff.TotalMilliseconds);
                 return true; // resume stepping from the restored marking
             }
 
-            // Budget exhausted — escalate to the enclosing scope (or total abort if none).
+            // Policy declined to resume (budget exhausted or failure not retryable) — escalate to
+            // the enclosing scope (or total abort if none).
             instance.PopRecoveryFrame();
             await AppendAsync(instance, new RecoveryPointEscalatedEvent
             {

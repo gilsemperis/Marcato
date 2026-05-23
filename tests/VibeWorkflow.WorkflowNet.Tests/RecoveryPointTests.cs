@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -301,5 +302,178 @@ public class RecoveryPointTests
         var done = await engine.ExecuteToCompletion(instance);
 
         done.Status.Should().Be(WorkflowInstanceStatus.Completed);
+    }
+
+    // ─── Phase 3: resume policy (RecoveryPolicy) ─────────────────────────────
+
+    [Fact]
+    public async Task RecoveryPolicy_EscalateImmediately_DoesNotResume()
+    {
+        // The explicit EscalateImmediately policy behaves like maxRetries:0 — roll back, then
+        // escalate without resuming. No compensators here, so the failure stands as Failed.
+        var executed = new List<string>();
+
+        var (engine, store) = CreateEngine();
+        var workflow = new ActivityWorkflowBuilder("escalate-now")
+            .Start()
+            .RecoveryPoint("scope",
+                s => s.Activity(new FlakyActivity("flaky", failTimes: 99, executed)),
+                RecoveryPolicy.EscalateImmediately)
+            .End()
+            .Build();
+
+        var instance = engine.CreateInstance(workflow, "escalate-now-1");
+        var done = await engine.ExecuteToCompletion(instance);
+
+        done.Status.Should().Be(WorkflowInstanceStatus.Failed);
+        executed.Where(id => id == "flaky").Should().HaveCount(1); // never resumed
+
+        var events = await store.LoadAsync("escalate-now-1");
+        events.OfType<RecoveryPointRolledBackEvent>().Should().BeEmpty();
+        events.OfType<RecoveryPointEscalatedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
+    }
+
+    [Fact]
+    public async Task RecoveryPolicy_FixedDelayBackoff_IsRecordedAndApplied()
+    {
+        const int delayMs = 120;
+        var executed = new List<string>();
+
+        var (engine, store) = CreateEngine();
+        var workflow = new ActivityWorkflowBuilder("backoff")
+            .Start()
+            .RecoveryPoint("scope",
+                s => s.Activity(new FlakyActivity("flaky", failTimes: 1, executed)),
+                RecoveryPolicy.FixedDelay(maxAttempts: 1, TimeSpan.FromMilliseconds(delayMs)))
+            .End()
+            .Build();
+
+        var instance = engine.CreateInstance(workflow, "backoff-1");
+        var sw = Stopwatch.StartNew();
+        var done = await engine.ExecuteToCompletion(instance);
+        sw.Stop();
+
+        done.Status.Should().Be(WorkflowInstanceStatus.Completed);
+
+        var rolledBack = (await store.LoadAsync("backoff-1")).OfType<RecoveryPointRolledBackEvent>().ToList();
+        rolledBack.Should().ContainSingle();
+        rolledBack[0].AttemptNumber.Should().Be(1);
+        rolledBack[0].BackoffMs.Should().Be(delayMs);
+
+        // Lower-bound wall-clock proves the delay was actually waited (load only makes it slower).
+        sw.ElapsedMilliseconds.Should().BeGreaterThanOrEqualTo(delayMs - 30);
+    }
+
+    [Fact]
+    public async Task RecoveryPolicy_ExponentialBackoff_DoublesDelayPerAttempt()
+    {
+        const int baseMs = 20;
+        var executed = new List<string>();
+
+        var (engine, store) = CreateEngine();
+        var workflow = new ActivityWorkflowBuilder("expo")
+            .Start()
+            .RecoveryPoint("scope",
+                s => s.Activity(new FlakyActivity("flaky", failTimes: 2, executed)),
+                RecoveryPolicy.ExponentialBackoff(maxAttempts: 3, TimeSpan.FromMilliseconds(baseMs)))
+            .End()
+            .Build();
+
+        var instance = engine.CreateInstance(workflow, "expo-1");
+        var done = await engine.ExecuteToCompletion(instance);
+
+        done.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        executed.Where(id => id == "flaky").Should().HaveCount(3); // initial + 2 resumes
+
+        var rolledBack = (await store.LoadAsync("expo-1"))
+            .OfType<RecoveryPointRolledBackEvent>()
+            .OrderBy(e => e.SequenceNumber)
+            .ToList();
+        rolledBack.Should().HaveCount(2);
+        rolledBack[0].AttemptNumber.Should().Be(1);
+        rolledBack[0].BackoffMs.Should().Be(baseMs);      // 20 × 2^0
+        rolledBack[1].AttemptNumber.Should().Be(2);
+        rolledBack[1].BackoffMs.Should().Be(baseMs * 2);  // 20 × 2^1
+    }
+
+    [Fact]
+    public async Task RecoveryPolicy_NonRetryableFailure_EscalatesWithoutResuming()
+    {
+        // The predicate classifies this failure as permanent, so even with attempts remaining the
+        // scope escalates immediately rather than resuming.
+        var executed = new List<string>();
+
+        var (engine, store) = CreateEngine();
+        var workflow = new ActivityWorkflowBuilder("permanent")
+            .Start()
+            .RecoveryPoint("scope",
+                s => s.Activity(new FlakyActivity("flaky", failTimes: 99, executed)),
+                RecoveryPolicy.Retry(maxAttempts: 5, isRetryable: err => false))
+            .End()
+            .Build();
+
+        var instance = engine.CreateInstance(workflow, "permanent-1");
+        var done = await engine.ExecuteToCompletion(instance);
+
+        done.Status.Should().Be(WorkflowInstanceStatus.Failed);
+        executed.Where(id => id == "flaky").Should().HaveCount(1); // not retried
+
+        var events = await store.LoadAsync("permanent-1");
+        events.OfType<RecoveryPointRolledBackEvent>().Should().BeEmpty();
+        events.OfType<RecoveryPointEscalatedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
+    }
+
+    [Fact]
+    public async Task RecoveryPolicy_RetryableFailure_Resumes()
+    {
+        // The predicate only retries InvalidOperationException, which is exactly what the flaky
+        // activity throws, so the scope resumes and succeeds.
+        var executed = new List<string>();
+
+        var (engine, _) = CreateEngine();
+        var workflow = new ActivityWorkflowBuilder("transient")
+            .Start()
+            .RecoveryPoint("scope",
+                s => s.Activity(new FlakyActivity("flaky", failTimes: 1, executed)),
+                RecoveryPolicy.Retry(maxAttempts: 3, isRetryable: err => err.Exception is InvalidOperationException))
+            .End()
+            .Build();
+
+        var instance = engine.CreateInstance(workflow, "transient-1");
+        var done = await engine.ExecuteToCompletion(instance);
+
+        done.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        executed.Where(id => id == "flaky").Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task RecoveryPolicy_ExhaustsAttempts_ThenEscalates()
+    {
+        // The activity always fails. Retry(2) resumes twice (attempts 1 and 2), then the third
+        // failure exhausts the budget and escalates. No compensators, so it ends Failed.
+        var executed = new List<string>();
+
+        var (engine, store) = CreateEngine();
+        var workflow = new ActivityWorkflowBuilder("exhaust")
+            .Start()
+            .RecoveryPoint("scope",
+                s => s.Activity(new FlakyActivity("flaky", failTimes: 99, executed)),
+                RecoveryPolicy.Retry(maxAttempts: 2))
+            .End()
+            .Build();
+
+        var instance = engine.CreateInstance(workflow, "exhaust-1");
+        var done = await engine.ExecuteToCompletion(instance);
+
+        done.Status.Should().Be(WorkflowInstanceStatus.Failed);
+        executed.Where(id => id == "flaky").Should().HaveCount(3); // initial + 2 resumes
+
+        var events = await store.LoadAsync("exhaust-1");
+        var rolledBack = events.OfType<RecoveryPointRolledBackEvent>().OrderBy(e => e.SequenceNumber).ToList();
+        rolledBack.Should().HaveCount(2);
+        rolledBack.Select(e => e.AttemptNumber).Should().Equal(1, 2);
+        rolledBack[0].RemainingRetries.Should().Be(1);
+        rolledBack[1].RemainingRetries.Should().Be(0);
+        events.OfType<RecoveryPointEscalatedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
     }
 }
