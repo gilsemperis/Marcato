@@ -1,13 +1,23 @@
 # Error Recovery, Compensation, and Cancellation — Design Note
 
-Status: **Phase 1 implemented** (see §9); Phases 2–4 still design. The recovery scope construct
+Status: **Phases 1–2 implemented** (see §9); Phases 3–4 still design. The recovery scope construct
 is named **`RecoveryPoint`**; this note pins down the *semantics*.
 
-Phase 1 shipped: `Activity.Compensate()` + `WorkflowError`, the engine total-abort path
-(`RunTotalAbortAsync` — compensate the whole log newest-first), the
-`CompensationStarted/Compensated/CompensationFailed` events, and the snapshot `EventSequenceNumber`
-wiring (`AppendAsync` now returns the assigned sequence number, tracked on the instance as
-`LastEventSequence`). No recovery scopes yet.
+Phase 1 shipped: `Activity.Compensate()` + `WorkflowError`, the engine total-abort path,
+the `CompensationStarted/Compensated/CompensationFailed` events, and the snapshot
+`EventSequenceNumber` wiring (`AppendAsync` now returns the assigned sequence number, tracked on
+the instance as `LastEventSequence`).
+
+Phase 2 shipped: `RestoreMarking` (in-place marking repair, factored out of `RestartFromSnapshot`);
+the `RecoveryPoint` SESE construct (`RecoveryPoint("id", scope => …, maxRetries)`) with entry-snapshot
+capture and a per-instance recovery-point stack; the build-time sequential-cut check; and the
+unified recovery driver (`RunRecoveryAsync`) that rolls back to the innermost anchor, resumes if
+the scope's retry budget allows, or escalates outward — degenerating to the Phase 1 total abort
+when no scope is active. The total-abort path is now the "no anchor" branch of that one driver.
+
+`maxRetries` defaults to **0** (roll back, then escalate immediately — the literal "Phase 2 =
+rollback + escalate"). `maxRetries > 0` exercises the resume machinery now; richer *resume policy*
+(backoff, route-to-alternate-exit) is the Phase 3 work.
 
 Terminal status of a total abort depends on whether real compensation was possible —
 `Compensated` is a positive claim that the system rolled itself back, so it is only used when at
@@ -187,7 +197,8 @@ Status (distinct from `Failed`):
 
 - `Compensated` — clean total abort. Only used when at least one completed activity actually
   defined a compensator; with no compensators there is nothing to undo and the status is `Failed`.
-- `Recovered` / back to `Running` — rolled back to a scope and resumed.
+- back to `Running` — rolled back to a scope and resumed (Phase 2 reuses `Running` rather than
+  adding a distinct `Recovered` status; the `RecoveryPointRolledBackEvent` records the resume).
 - `CompensationFailed` — a compensator threw and could not be retried; needs intervention.
 
 A retry produces a *new* `RecoveryPointEntered/Exited` bracket, so the log grows on each attempt
@@ -214,11 +225,15 @@ A retry produces a *new* `RecoveryPointEntered/Exited` bracket, so the log grows
 
 ## 9. Phasing
 
-1. `Compensate()` on `Activity` + `WorkflowError`; engine total-abort path (compensate whole
+1. ✅ `Compensate()` on `Activity` + `WorkflowError`; engine total-abort path (compensate whole
    log, status `Compensated`). No scopes yet. — *smallest useful increment.*
-2. `RestoreMarking`; `RecoveryPoint` construct with entry snapshot + recovery-point stack;
-   sequential-cut build check; rollback-to-anchor + escalate.
-3. Retry budget / resume policy on the `RecoveryPoint`.
+2. ✅ `RestoreMarking`; `RecoveryPoint` construct with entry snapshot + recovery-point stack;
+   sequential-cut build check; rollback-to-anchor + escalate. The total-abort path folded into a
+   single `RunRecoveryAsync` driver (total abort = the "no anchor" branch); staged compensation
+   undoes each effect at most once (tracked per instance) so escalation never double-compensates.
+   A minimal `maxRetries` knob (default 0) gates resume so the path is testable.
+3. Retry budget / resume **policy** on the `RecoveryPoint` — backoff, route-to-alternate-exit,
+   escalate-immediately. (`maxRetries` is the count; this phase adds the policy expressiveness.)
 4. (Only if needed) scoped snapshots for rollback-inside-concurrency.
 
 Reset-arc cancellation is **independent of all of the above** and already exists; this note does

@@ -108,3 +108,48 @@ public record CompensationFailedEvent : WorkflowEvent
     public required string ErrorMessage { get; init; }
     public string? ErrorType { get; init; }
 }
+
+// ─── Recovery-point bracket events ───────────────────────────────────────────
+// These bracket the active recovery scopes over the log. The innermost unmatched
+// RecoveryPointEntered is the rollback anchor; a clean exit emits RecoveryPointExited.
+
+/// <summary>
+/// Published when a recovery scope is entered and the engine has captured its entry snapshot.
+/// EntrySequence is the log position the snapshot covers — the bound rollback compensates back to.
+/// </summary>
+public record RecoveryPointEnteredEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+    public long EntrySequence { get; init; }
+}
+
+/// <summary>Published when a recovery scope is exited cleanly and its frame is popped.</summary>
+public record RecoveryPointExitedEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+}
+
+/// <summary>
+/// Published when a failure inside a recovery scope is handled by rolling back to its entry
+/// snapshot (marking repaired, in-scope effects compensated) and resuming the scope body.
+/// </summary>
+public record RecoveryPointRolledBackEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+    public required string FailedActivityId { get; init; }
+    public int RemainingRetries { get; init; }
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
+}
+
+/// <summary>
+/// Published when a recovery scope has exhausted its retry budget and the failure is escalated
+/// to the enclosing scope (or to a total abort if this was the outermost scope).
+/// </summary>
+public record RecoveryPointEscalatedEvent : WorkflowEvent
+{
+    public required string ScopeId { get; init; }
+    public required string FailedActivityId { get; init; }
+    public required string ErrorMessage { get; init; }
+    public string? ErrorType { get; init; }
+}

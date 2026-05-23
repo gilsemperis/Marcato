@@ -77,6 +77,40 @@ public class WorkflowInstance
             if (sequenceNumber > _lastEventSequence) _lastEventSequence = sequenceNumber;
     }
 
+    // ─── Recovery state (engine-side; never snapshotted) ─────────────────────
+    // A recovery point pushes a frame on entry and pops it on clean exit, so the stack
+    // brackets the active scopes. The innermost frame is the rollback anchor. This state
+    // is deliberately outside WorkflowSnapshot: retry budgets must survive a rollback.
+
+    private readonly object _recoveryLock = new();
+    private readonly Stack<RecoveryFrame> _recoveryStack = new();
+
+    /// <summary>Sequence numbers of completed transitions already compensated, so a staged
+    /// rollback that escalates across scopes never undoes the same effect twice.</summary>
+    private readonly HashSet<long> _compensatedSequences = new();
+
+    internal void PushRecoveryFrame(RecoveryFrame frame)
+    {
+        lock (_recoveryLock) _recoveryStack.Push(frame);
+    }
+
+    /// <summary>The innermost active recovery frame (the rollback anchor), or null if none.</summary>
+    internal RecoveryFrame? PeekRecoveryFrame()
+    {
+        lock (_recoveryLock) return _recoveryStack.Count > 0 ? _recoveryStack.Peek() : null;
+    }
+
+    internal RecoveryFrame? PopRecoveryFrame()
+    {
+        lock (_recoveryLock) return _recoveryStack.Count > 0 ? _recoveryStack.Pop() : null;
+    }
+
+    /// <summary>True if this completed transition has not yet been compensated; records it as compensated.</summary>
+    internal bool TryMarkCompensated(long sequenceNumber)
+    {
+        lock (_recoveryLock) return _compensatedSequences.Add(sequenceNumber);
+    }
+
     public WorkflowInstance(string id, WorkflowNet workflow, Marking marking)
     {
         Id = id;

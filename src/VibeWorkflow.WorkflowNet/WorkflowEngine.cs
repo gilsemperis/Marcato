@@ -199,9 +199,10 @@ public class WorkflowEngine
             };
             instance.Error = error.Exception;
 
-            // Phase 1: no recovery scopes yet, so every unhandled failure is a total abort.
-            await RunTotalAbortAsync(instance, error);
-            return false;
+            // Recover: roll back to the innermost recovery point and resume if its budget allows,
+            // else escalate outward; with no recovery point active this is a total abort. A true
+            // result means the scope resumed and ExecuteToCompletion should keep stepping.
+            return await RunRecoveryAsync(instance, error);
         }
 
         return true;
@@ -460,7 +461,47 @@ public class WorkflowEngine
             Duration = completedAt - startedAt
         });
 
+        // Drive the recovery-point stack from the marker transitions as they complete.
+        await HandleRecoveryPointMarkerAsync(instance, activity);
+
         _logger.LogDebug("Activity completed: {ActivityId}", activity.Id);
+    }
+
+    /// <summary>
+    /// If the just-completed transition is a recovery-point marker, update the per-instance
+    /// recovery stack: on entry, snapshot the marking and push a frame; on exit, pop it.
+    /// </summary>
+    private async Task HandleRecoveryPointMarkerAsync(WorkflowInstance instance, Activity activity)
+    {
+        if (activity is RecoveryPointEnterActivity enter)
+        {
+            // The token is now at the scope-start place; this marking is the rollback anchor.
+            // The snapshot's sequence number is the enter transition's completion — everything
+            // produced inside the scope has a higher sequence and is undone on rollback.
+            var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence);
+            instance.PushRecoveryFrame(new RecoveryFrame(enter.ScopeId, snapshot, enter.MaxRetries));
+
+            await AppendAsync(instance, new RecoveryPointEnteredEvent
+            {
+                WorkflowInstanceId = instance.Id,
+                WorkflowName = instance.Workflow.Name ?? string.Empty,
+                ScopeId = enter.ScopeId,
+                EntrySequence = snapshot.EventSequenceNumber
+            });
+            _logger.LogDebug("Recovery point '{ScopeId}' entered (anchor seq {Seq})",
+                enter.ScopeId, snapshot.EventSequenceNumber);
+        }
+        else if (activity is RecoveryPointExitActivity exit)
+        {
+            instance.PopRecoveryFrame();
+            await AppendAsync(instance, new RecoveryPointExitedEvent
+            {
+                WorkflowInstanceId = instance.Id,
+                WorkflowName = instance.Workflow.Name ?? string.Empty,
+                ScopeId = exit.ScopeId
+            });
+            _logger.LogDebug("Recovery point '{ScopeId}' exited cleanly", exit.ScopeId);
+        }
     }
 
     /// <summary>
@@ -492,19 +533,8 @@ public class WorkflowEngine
         if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
 
         // Rebuild the marking from the snapshot over the shared definition — no clone.
-        var placeMap = workflow.Places.ToDictionary(p => p.Id);
         var marking = new Marking();
-        foreach (var placeMarking in snapshot.Marking)
-        {
-            if (!placeMap.TryGetValue(placeMarking.PlaceId, out var place)) continue;
-            foreach (var tokenSnapshot in placeMarking.Tokens)
-            {
-                var token = new PetriNet.Token();
-                foreach (var kvp in tokenSnapshot.Data)
-                    token.Data.SetValue(kvp.Key, kvp.Value);
-                marking.Add(place, token);
-            }
-        }
+        PopulateMarking(workflow, marking, snapshot);
 
         var instance = new WorkflowInstance(snapshot.WorkflowInstanceId, workflow, marking)
         {
@@ -522,101 +552,215 @@ public class WorkflowEngine
     }
 
     /// <summary>
-    /// Total-abort recovery (van der Aalst recovery, "no anchor" branch).
-    /// With no recovery scope active, undo the whole workflow by compensating every completed
-    /// transition's activity in reverse completion order — the event log is the compensation log.
+    /// Repair a <em>live</em> instance's marking in place from a snapshot — the internal-repair
+    /// half of recovery. Unlike <see cref="RestartFromSnapshot"/> (which builds a new instance),
+    /// this resets the current instance's marking and variables to the snapshot, so a rolled-back
+    /// scope can resume on the same instance.
     ///
-    /// Compensated is a positive claim that the system rolled itself back, so it requires that
-    /// real compensation was possible: if NO completed activity defines a compensator there is
-    /// nothing to undo and the failure simply stands (status Failed, the prior behaviour). When
-    /// compensators do exist the instance ends Compensated, or CompensationFailed if one throws.
-    /// Runs only after the step has quiesced.
+    /// The marking is replaced wholesale, so any interior fork/branch state inside the recovered
+    /// scope is wiped without enumerating its places. Variables are reverted too (a true savepoint);
+    /// engine-side recovery state (retry budget, the recovery-point stack, the compensation
+    /// high-water mark) deliberately lives outside the snapshot and is NOT touched here.
     /// </summary>
-    private async Task RunTotalAbortAsync(WorkflowInstance instance, WorkflowError error)
+    public void RestoreMarking(WorkflowInstance instance, WorkflowSnapshot snapshot)
     {
-        // Replay completed transitions newest-sequence-first. Reverse sequence order is a valid
-        // linearization of the causal happens-before, so concurrent siblings unwind safely.
-        var events = await _eventStore.LoadAsync(instance.Id);
-        var toCompensate = events
+        if (instance == null) throw new ArgumentNullException(nameof(instance));
+        if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
+
+        instance.Marking.ClearAll();
+        PopulateMarking(instance.Workflow, instance.Marking, snapshot);
+
+        instance.Variables.Clear();
+        foreach (var kvp in snapshot.Variables)
+            instance.Variables[kvp.Key] = kvp.Value;
+
+        _logger.LogInformation(
+            "Workflow instance {InstanceId} marking restored from snapshot (event seq {SeqNum})",
+            instance.Id, snapshot.EventSequenceNumber);
+    }
+
+    /// <summary>Populate a marking from a snapshot's recorded token distribution.</summary>
+    private static void PopulateMarking(WorkflowNet workflow, Marking marking, WorkflowSnapshot snapshot)
+    {
+        var placeMap = workflow.Places.ToDictionary(p => p.Id);
+        foreach (var placeMarking in snapshot.Marking)
+        {
+            if (!placeMap.TryGetValue(placeMarking.PlaceId, out var place)) continue;
+            foreach (var tokenSnapshot in placeMarking.Tokens)
+            {
+                var token = new PetriNet.Token();
+                foreach (var kvp in tokenSnapshot.Data)
+                    token.Data.SetValue(kvp.Key, kvp.Value);
+                marking.Add(place, token);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Recover from an unhandled activity failure (van der Aalst recovery), after the step has
+    /// quiesced. Walks the recovery-point stack from the innermost frame outward:
+    ///
+    /// - <b>Roll back to an anchor:</b> compensate the completed activities inside that scope
+    ///   (newest sequence first), then if the scope's retry budget allows, restore its entry
+    ///   snapshot and resume the body (returns <c>true</c>). Otherwise escalate to the enclosing
+    ///   scope.
+    /// - <b>Total abort</b> (no, or no more, anchor): compensate the remaining log. Compensated
+    ///   is a positive claim that the system rolled itself back, so it requires that real
+    ///   compensation was possible — if NO completed activity defines a compensator the failure
+    ///   simply stands (status Failed, the pre-recovery behaviour). A compensator that throws
+    ///   halts everything as CompensationFailed.
+    ///
+    /// Compensation is staged across scopes but each completed activity is undone at most once
+    /// (tracked per instance), so escalation never double-compensates an inner scope's effects.
+    /// </summary>
+    /// <returns>True if a scope was rolled back and resumed (keep stepping); false if terminal.</returns>
+    private async Task<bool> RunRecoveryAsync(WorkflowInstance instance, WorkflowError error)
+    {
+        var completedEvents = (await _eventStore.LoadAsync(instance.Id))
             .OfType<TransitionCompletedEvent>()
-            .OrderByDescending(e => e.SequenceNumber)
-            .Select(e => (Event: e, Activity: instance.Workflow.GetTransitionActivity(e.TransitionId)))
-            .Where(x => x.Activity != null && HasCompensator(x.Activity!))
             .ToList();
 
-        if (toCompensate.Count == 0)
+        bool announced = false;     // emitted CompensationStartedEvent yet?
+        bool anyCompensated = false; // did a real compensator actually run?
+
+        while (true)
         {
-            // Nothing that ran can be undone — the failure stands. A workflow opts into clean
-            // abort by overriding Activity.Compensate on activities with external effects.
-            instance.Status = WorkflowInstanceStatus.Failed;
-            await AppendAsync(instance, new WorkflowFailedEvent
+            var anchor = instance.PeekRecoveryFrame();
+            long floor = anchor?.CompensationFloor ?? 0;
+
+            // Undo completed activities above this floor that define a compensator, newest first.
+            var toCompensate = completedEvents
+                .Where(e => e.SequenceNumber > floor)
+                .OrderByDescending(e => e.SequenceNumber)
+                .Select(e => (Event: e, Activity: instance.Workflow.GetTransitionActivity(e.TransitionId)))
+                .Where(x => x.Activity != null && HasCompensator(x.Activity!))
+                .ToList();
+
+            foreach (var (done, activity) in toCompensate)
+            {
+                // Skip anything an inner rollback stage already undid — undo each effect once.
+                if (!instance.TryMarkCompensated(done.SequenceNumber)) continue;
+
+                if (!announced)
+                {
+                    await AppendAsync(instance, new CompensationStartedEvent
+                    {
+                        WorkflowInstanceId = instance.Id,
+                        WorkflowName = instance.Workflow.Name ?? string.Empty,
+                        FailedActivityId = error.FailedActivityId,
+                        FailedTransitionId = error.FailedTransitionId,
+                        ErrorMessage = error.Exception.Message,
+                        ErrorType = error.Exception.GetType().Name
+                    });
+                    announced = true;
+                }
+
+                // Reconstruct the exact token data this activity produced from its recorded output.
+                var ownOutput = new PetriNet.Token();
+                foreach (var kvp in done.OutputData)
+                    ownOutput.Data.SetValue(kvp.Key, kvp.Value);
+
+                var activityLogger = _loggerFactory.CreateLogger(activity!.ActivityType);
+                var context = new ActivityContext(
+                    instance.Id, instance.Workflow.Name, instance.Variables, _serviceProvider, activityLogger);
+
+                try
+                {
+                    await activity.Compensate(context, new TokenAdapter(ownOutput), error);
+                    anyCompensated = true;
+                    await AppendAsync(instance, new CompensatedEvent
+                    {
+                        WorkflowInstanceId = instance.Id,
+                        WorkflowName = instance.Workflow.Name ?? string.Empty,
+                        TransitionId = done.TransitionId,
+                        ActivityId = activity.Id,
+                        ActivityType = activity.ActivityType
+                    });
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Compensator failed for transition {TransitionId}: {Message}",
+                        done.TransitionId, ex.Message);
+
+                    await AppendAsync(instance, new CompensationFailedEvent
+                    {
+                        WorkflowInstanceId = instance.Id,
+                        WorkflowName = instance.Workflow.Name ?? string.Empty,
+                        TransitionId = done.TransitionId,
+                        ActivityId = activity.Id,
+                        ActivityType = activity.ActivityType,
+                        ErrorMessage = ex.Message,
+                        ErrorType = ex.GetType().Name
+                    });
+
+                    instance.Status = WorkflowInstanceStatus.CompensationFailed;
+                    instance.Error = ex;
+                    return false;
+                }
+            }
+
+            if (anchor == null)
+            {
+                // No (more) recovery scope — the failure terminates the workflow.
+                if (anyCompensated)
+                {
+                    instance.Status = WorkflowInstanceStatus.Compensated;
+                    _logger.LogInformation("Workflow {InstanceId} compensated (total abort)", instance.Id);
+                }
+                else
+                {
+                    instance.Status = WorkflowInstanceStatus.Failed;
+                    await AppendAsync(instance, new WorkflowFailedEvent
+                    {
+                        WorkflowInstanceId = instance.Id,
+                        WorkflowName = instance.Workflow.Name ?? string.Empty,
+                        ErrorMessage = error.Exception.Message,
+                        ErrorType = error.Exception.GetType().Name
+                    });
+                    _logger.LogWarning("Workflow {InstanceId} failed; no compensators to run", instance.Id);
+                }
+                return false;
+            }
+
+            // Roll back to this anchor and resume if the budget allows.
+            if (anchor.RemainingRetries > 0)
+            {
+                anchor.RemainingRetries--;
+                RestoreMarking(instance, anchor.Snapshot);
+
+                await AppendAsync(instance, new RecoveryPointRolledBackEvent
+                {
+                    WorkflowInstanceId = instance.Id,
+                    WorkflowName = instance.Workflow.Name ?? string.Empty,
+                    ScopeId = anchor.ScopeId,
+                    FailedActivityId = error.FailedActivityId,
+                    RemainingRetries = anchor.RemainingRetries,
+                    ErrorMessage = error.Exception.Message,
+                    ErrorType = error.Exception.GetType().Name
+                });
+
+                // The resumed attempt produces fresh events; advance the floor past this failed
+                // attempt so a later rollback of the same scope does not re-undo it.
+                anchor.CompensationFloor = instance.LastEventSequence;
+                instance.Status = WorkflowInstanceStatus.Running;
+                _logger.LogInformation("Recovery point '{ScopeId}' rolled back; {Retries} retries left",
+                    anchor.ScopeId, anchor.RemainingRetries);
+                return true; // resume stepping from the restored marking
+            }
+
+            // Budget exhausted — escalate to the enclosing scope (or total abort if none).
+            instance.PopRecoveryFrame();
+            await AppendAsync(instance, new RecoveryPointEscalatedEvent
             {
                 WorkflowInstanceId = instance.Id,
                 WorkflowName = instance.Workflow.Name ?? string.Empty,
+                ScopeId = anchor.ScopeId,
+                FailedActivityId = error.FailedActivityId,
                 ErrorMessage = error.Exception.Message,
                 ErrorType = error.Exception.GetType().Name
             });
-            _logger.LogWarning("Workflow {InstanceId} failed; no compensators to run", instance.Id);
-            return;
+            _logger.LogInformation("Recovery point '{ScopeId}' exhausted its budget; escalating", anchor.ScopeId);
         }
-
-        await AppendAsync(instance, new CompensationStartedEvent
-        {
-            WorkflowInstanceId = instance.Id,
-            WorkflowName = instance.Workflow.Name ?? string.Empty,
-            FailedActivityId = error.FailedActivityId,
-            FailedTransitionId = error.FailedTransitionId,
-            ErrorMessage = error.Exception.Message,
-            ErrorType = error.Exception.GetType().Name
-        });
-
-        foreach (var (done, activity) in toCompensate)
-        {
-            // Reconstruct the exact token data this activity produced from its recorded output.
-            var ownOutput = new PetriNet.Token();
-            foreach (var kvp in done.OutputData)
-                ownOutput.Data.SetValue(kvp.Key, kvp.Value);
-
-            var activityLogger = _loggerFactory.CreateLogger(activity!.ActivityType);
-            var context = new ActivityContext(
-                instance.Id, instance.Workflow.Name, instance.Variables, _serviceProvider, activityLogger);
-
-            try
-            {
-                await activity.Compensate(context, new TokenAdapter(ownOutput), error);
-                await AppendAsync(instance, new CompensatedEvent
-                {
-                    WorkflowInstanceId = instance.Id,
-                    WorkflowName = instance.Workflow.Name ?? string.Empty,
-                    TransitionId = done.TransitionId,
-                    ActivityId = activity.Id,
-                    ActivityType = activity.ActivityType
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Compensator failed for transition {TransitionId}: {Message}",
-                    done.TransitionId, ex.Message);
-
-                await AppendAsync(instance, new CompensationFailedEvent
-                {
-                    WorkflowInstanceId = instance.Id,
-                    WorkflowName = instance.Workflow.Name ?? string.Empty,
-                    TransitionId = done.TransitionId,
-                    ActivityId = activity.Id,
-                    ActivityType = activity.ActivityType,
-                    ErrorMessage = ex.Message,
-                    ErrorType = ex.GetType().Name
-                });
-
-                instance.Status = WorkflowInstanceStatus.CompensationFailed;
-                instance.Error = ex;
-                return;
-            }
-        }
-
-        instance.Status = WorkflowInstanceStatus.Compensated;
-        _logger.LogInformation("Workflow {InstanceId} compensated (total abort)", instance.Id);
     }
 
     /// <summary>True if the activity's concrete type overrides the no-op Activity.Compensate.</summary>

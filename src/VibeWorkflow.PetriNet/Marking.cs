@@ -109,6 +109,16 @@ public sealed class Marking
                 list.Clear();
     }
 
+    /// <summary>
+    /// Remove every token from every place, leaving an empty marking.
+    /// Used by snapshot restore to repair the marking in place during recovery.
+    /// </summary>
+    public void ClearAll()
+    {
+        lock (_lock)
+            _tokens.Clear();
+    }
+
     /// <summary>Places that currently hold at least one token.</summary>
     public IReadOnlyList<Place> OccupiedPlaces()
     {
