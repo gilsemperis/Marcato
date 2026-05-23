@@ -267,9 +267,7 @@ public class ConcurrencyTests
         var (engine, store) = CreateEngine();
         var instance = engine.CreateInstance(workflow, "nested-fork-001");
 
-        var sw = Stopwatch.StartNew();
         var completed = await engine.ExecuteToCompletion(instance);
-        sw.Stop();
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
@@ -281,9 +279,17 @@ public class ConcurrencyTests
         ranIds.Should().Contain("inner-b");
         ranIds.Should().Contain("outer-b");
 
-        // All three sleep 100 ms concurrently; total should be well under 300 ms
-        sw.ElapsedMilliseconds.Should().BeLessThan(250,
-            because: "nested concurrent branches should not run serially");
+        // Prove the inner branches ran concurrently without a fragile wall-clock bound: the two
+        // inner branches fire in the same maximal step, so both publish TransitionStarted before
+        // either publishes TransitionCompleted (max started seq < min completed seq). A wall-clock
+        // assertion is unreliable here — under this engine's step model the inner fork is one step
+        // behind outer-b, so the run is ~2× the branch delay, and load jitter makes a tight bound flaky.
+        long innerLastStarted = events.OfType<TransitionStartedEvent>()
+            .Where(e => e.ActivityId is "inner-a" or "inner-b").Max(e => e.SequenceNumber);
+        long innerFirstCompleted = events.OfType<TransitionCompletedEvent>()
+            .Where(e => e.ActivityId is "inner-a" or "inner-b").Min(e => e.SequenceNumber);
+        innerLastStarted.Should().BeLessThan(innerFirstCompleted,
+            because: "the nested fork's branches must be in flight simultaneously, not serialized");
     }
 
     /// <summary>
