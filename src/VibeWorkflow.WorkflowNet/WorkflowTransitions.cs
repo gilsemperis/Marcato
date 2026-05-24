@@ -44,22 +44,34 @@ public interface ITriggeredTransition
     /// firing context. Distinct from <see cref="Transition.IsEnabled"/> (purely token-based): an
     /// enabled transition that waits for an external trigger is not auto-fire-eligible until the
     /// trigger arrives, and the engine parks on it.
+    ///
+    /// Default: fires once a trigger has been delivered (a payload staged by the engine). Both the
+    /// message and timer kinds share this — a message delivery and a fired timer are both "a
+    /// trigger arrived." Override only for a kind with different gating.
     /// </summary>
-    bool CanAutoFire(ITransitionFiringContext context);
+    bool CanAutoFire(ITransitionFiringContext context) => context.DeliveredData is not null;
 
     /// <summary>
     /// Contribute extra input data to the merged token data just before the guard check and
     /// reservation — e.g. fold in a delivered message payload so the activity sees it on its
-    /// incoming token. May be a no-op.
+    /// incoming token. Default: no-op.
     /// </summary>
-    void AugmentInputData(ITransitionFiringContext context, TokenData mergedInputData);
+    void AugmentInputData(ITransitionFiringContext context, TokenData mergedInputData) { }
 
     /// <summary>
     /// If this transition is waiting on a correlated external message, describe it (message type
     /// plus the correlation value extracted from its <paramref name="restingToken"/>) so the
-    /// engine can register and later match the message. Return null if it is not a message wait.
+    /// engine can register and later match the message. Default: null (not a message wait).
     /// </summary>
-    CorrelatedWait? AwaitedMessage(TokenData? restingToken);
+    CorrelatedWait? AwaitedMessage(TokenData? restingToken) => null;
+
+    /// <summary>
+    /// If this transition is waiting on a deadline, return the absolute UTC instant it fires at,
+    /// given <paramref name="nowUtc"/> (for resolving a relative delay). The engine records this so
+    /// an external scheduler can fire <c>ExpireWait</c> when it elapses. Default: null (not a
+    /// deadline wait). The engine anchors the value at first park, so it is stable across re-parks.
+    /// </summary>
+    DateTimeOffset? AwaitedDeadline(TokenData? restingToken, DateTimeOffset nowUtc) => null;
 }
 
 /// <summary>
@@ -77,8 +89,8 @@ public class MessageTransition : Transition, ITriggeredTransition
     /// <summary>Correlation key (a token-data field name) used to match incoming messages.</summary>
     public string? CorrelationKey { get; set; }
 
-    /// <inheritdoc />
-    public bool CanAutoFire(ITransitionFiringContext context) => context.DeliveredData is not null;
+    // CanAutoFire and AwaitedDeadline use the interface defaults (fires when a trigger is
+    // delivered; not a deadline wait).
 
     /// <inheritdoc />
     public void AugmentInputData(ITransitionFiringContext context, TokenData mergedInputData)
@@ -113,16 +125,26 @@ public class ManualTransition : Transition
 }
 
 /// <summary>
-/// Timed transition — fires after a delay or at a scheduled time. Today this is metadata only;
-/// when the deadline trigger is wired it will implement <see cref="ITriggeredTransition"/>.
+/// Timed transition — fires when its deadline elapses.
+///
+/// Not auto-fire-eligible until the engine stages a timer trigger (via <c>ExpireWait</c>), so the
+/// instance parks on it. It reports its absolute deadline so an external scheduler knows when to
+/// fire <c>ExpireWait</c>; the engine never evaluates the clock during stepping.
 /// </summary>
-public class TimedTransition : Transition
+public class TimedTransition : Transition, ITriggeredTransition
 {
-    /// <summary>Delay before the transition fires.</summary>
+    /// <summary>Delay before the transition fires, measured from when the wait is first armed.</summary>
     public TimeSpan Delay { get; set; }
 
-    /// <summary>Specific time when the transition should fire.</summary>
-    public DateTime? ScheduledTime { get; set; }
+    /// <summary>Absolute time the transition fires at. Takes precedence over <see cref="Delay"/>.</summary>
+    public DateTimeOffset? ScheduledTime { get; set; }
+
+    // CanAutoFire and AugmentInputData use the interface defaults (fires when the timer trigger is
+    // delivered; no extra input). AwaitedMessage is null (not a message wait).
+
+    /// <inheritdoc />
+    public DateTimeOffset? AwaitedDeadline(TokenData? restingToken, DateTimeOffset nowUtc)
+        => ScheduledTime ?? (Delay > TimeSpan.Zero ? nowUtc + Delay : (DateTimeOffset?)null);
 }
 
 /// <summary>

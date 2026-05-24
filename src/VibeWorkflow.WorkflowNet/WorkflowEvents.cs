@@ -176,17 +176,23 @@ public record RecoveryPointEscalatedEvent : WorkflowEvent
 /// </summary>
 public record WorkflowSuspendedEvent : WorkflowEvent
 {
-    /// <summary>Id of the MessageTransition the instance is waiting on.</summary>
+    /// <summary>Id of the transition the instance is waiting on.</summary>
     public required string WaitingTransitionId { get; init; }
 
-    /// <summary>The message type the transition is listening for.</summary>
+    /// <summary>The message type the transition is listening for (empty for a pure timed wait).</summary>
     public required string MessageType { get; init; }
 
     /// <summary>
-    /// The correlation value read from the parked token's CorrelationKey field.
-    /// Used with MessageType to look up this instance in the correlation store.
+    /// The correlation value read from the parked token's CorrelationKey field (empty for a pure
+    /// timed wait). Used with MessageType to look up this instance in the correlation store.
     /// </summary>
     public required string CorrelationValue { get; init; }
+
+    /// <summary>
+    /// Absolute UTC instant this wait times out at, or null if it has no deadline. Recorded so an
+    /// external scheduler can fire <see cref="WorkflowEngine.ExpireWait"/> when it elapses.
+    /// </summary>
+    public DateTimeOffset? Deadline { get; init; }
 }
 
 /// <summary>
@@ -197,4 +203,17 @@ public record WorkflowResumedEvent : WorkflowEvent
 {
     public required string MessageType { get; init; }
     public required string CorrelationValue { get; init; }
+}
+
+/// <summary>
+/// Published when a timed wait's deadline elapses and the engine fires its timed transition
+/// (the timeout branch of a message/timeout race), before stepping the instance forward.
+/// </summary>
+public record WaitTimedOutEvent : WorkflowEvent
+{
+    /// <summary>Id of the TimedTransition that fired.</summary>
+    public required string TransitionId { get; init; }
+
+    /// <summary>The deadline that elapsed.</summary>
+    public DateTimeOffset DueUtc { get; init; }
 }

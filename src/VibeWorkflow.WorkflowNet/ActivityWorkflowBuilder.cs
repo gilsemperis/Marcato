@@ -155,6 +155,77 @@ public class ActivityWorkflowBuilder
     }
 
     /// <summary>
+    /// Wait for a correlated message OR a timeout, whichever comes first — a race between a
+    /// message wait and a timed wait sharing one entry place (an XOR split/join). On the reply,
+    /// <paramref name="onReply"/> runs; if <paramref name="timeout"/> elapses first,
+    /// <paramref name="onTimeout"/> runs. Both branches rejoin and execution continues.
+    ///
+    /// The reply payload delivered to <c>engine.Resume</c> is folded onto the token entering the
+    /// reply branch; an external scheduler fires the timeout via <c>engine.ExpireWait</c>.
+    /// </summary>
+    /// <param name="messageType">Message type the reply is delivered under.</param>
+    /// <param name="correlationKey">Token-data field holding this instance's correlation value.</param>
+    /// <param name="onReply">Builds the branch taken when the message arrives.</param>
+    /// <param name="timeout">How long to wait before taking the timeout branch.</param>
+    /// <param name="onTimeout">Builds the branch taken when the timeout elapses.</param>
+    public ActivityWorkflowBuilder ReceiveOrTimeout(
+        string messageType,
+        string correlationKey,
+        Action<BranchBuilder> onReply,
+        TimeSpan timeout,
+        Action<BranchBuilder> onTimeout)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var input = _currentOutput;
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+
+        // Reply gate: a MessageTransition out of the shared entry place. The gate itself just
+        // passes the token through (with the delivered payload folded in by the engine); the
+        // reply work lives in the onReply branch.
+        var msgId = $"receive_{messageType}_{suffix}";
+        var msgTransition = _net.AddTransition<MessageTransition>(msgId);
+        msgTransition.MessageType = messageType;
+        msgTransition.CorrelationKey = correlationKey;
+        _net.RegisterTransitionActivity(msgId, new PassthroughActivity(msgId));
+        _net.AddArc<NormalArc>(input, msgTransition);
+        var replyStart = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        _net.AddArc<NormalArc>(msgTransition, replyStart);
+
+        // Timeout gate: a TimedTransition out of the same place (free-choice XOR with the reply).
+        var timedId = $"timeout_{suffix}";
+        var timedTransition = _net.AddTransition<TimedTransition>(timedId);
+        timedTransition.Delay = timeout;
+        _net.RegisterTransitionActivity(timedId, new PassthroughActivity(timedId));
+        _net.AddArc<NormalArc>(input, timedTransition);
+        var timeoutStart = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        _net.AddArc<NormalArc>(timedTransition, timeoutStart);
+
+        // Build the two branches.
+        var replyBranch = new BranchBuilder(this, replyStart);
+        onReply(replyBranch);
+        var timeoutBranch = new BranchBuilder(this, timeoutStart);
+        onTimeout(timeoutBranch);
+
+        // XOR-join the branch outputs into a single continuation place.
+        var joinPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        MergeIntoJoin(replyBranch.GetOutput(), joinPlace, $"{msgId}_merge");
+        MergeIntoJoin(timeoutBranch.GetOutput(), joinPlace, $"{timedId}_merge");
+
+        _currentOutput = joinPlace;
+        return this;
+    }
+
+    private void MergeIntoJoin(Place branchOutput, Place joinPlace, string mergeId)
+    {
+        var merge = _net.AddTransition<AutomaticTransition>(mergeId);
+        _net.RegisterTransitionActivity(mergeId, new XorJoinActivity(mergeId));
+        _net.AddArc<NormalArc>(branchOutput, merge);
+        _net.AddArc<NormalArc>(merge, joinPlace);
+    }
+
+    /// <summary>
     /// Add a sub-workflow step. The child workflow runs synchronously to completion;
     /// its output token data flows into the next step of this workflow.
     /// </summary>
@@ -640,6 +711,18 @@ public class BranchBuilder
     public BranchBuilder MessageActivity(Activity activity, string messageType, string correlationKey)
     {
         return WithBranchContext(() => _parent.MessageActivity(activity, messageType, correlationKey));
+    }
+
+    /// <summary>
+    /// Add a message-or-timeout race to this branch (see
+    /// <see cref="ActivityWorkflowBuilder.ReceiveOrTimeout"/>).
+    /// </summary>
+    public BranchBuilder ReceiveOrTimeout(
+        string messageType, string correlationKey,
+        Action<BranchBuilder> onReply, TimeSpan timeout, Action<BranchBuilder> onTimeout)
+    {
+        return WithBranchContext(() => _parent.ReceiveOrTimeout(
+            messageType, correlationKey, onReply, timeout, onTimeout));
     }
 
     /// <summary>

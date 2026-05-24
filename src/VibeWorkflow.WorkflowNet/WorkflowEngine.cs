@@ -53,11 +53,13 @@ public class WorkflowEngine
     private readonly ISnapshotStore _snapshotStore;
     private readonly ISnapshotPolicy _snapshotPolicy;
     private readonly ICorrelationStore _correlationStore;
+    private readonly IDeadlineStore _deadlineStore;
+    private readonly TimeProvider _timeProvider;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
 
-    // Per-instance locks so that concurrent Resume() calls for the same instance are serialized.
-    // Entries are never removed; locks are lightweight and instances are finite.
+    // Per-instance locks so that concurrent Resume()/ExpireWait() calls for the same instance are
+    // serialized. Entries are never removed; locks are lightweight and instances are finite.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _resumeLocks = new();
 
     public WorkflowEngine(
@@ -65,13 +67,17 @@ public class WorkflowEngine
         IWorkflowEventStore? eventStore = null,
         ISnapshotStore? snapshotStore = null,
         ISnapshotPolicy? snapshotPolicy = null,
-        ICorrelationStore? correlationStore = null)
+        ICorrelationStore? correlationStore = null,
+        IDeadlineStore? deadlineStore = null,
+        TimeProvider? timeProvider = null)
     {
         _serviceProvider = serviceProvider ?? new DefaultServiceProvider();
         _eventStore = eventStore ?? NullWorkflowEventStore.Instance;
         _snapshotStore = snapshotStore ?? NullSnapshotStore.Instance;
         _snapshotPolicy = snapshotPolicy ?? NeverSnapshotPolicy.Instance;
         _correlationStore = correlationStore ?? NullCorrelationStore.Instance;
+        _deadlineStore = deadlineStore ?? NullDeadlineStore.Instance;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _loggerFactory = _serviceProvider.GetService(typeof(ILoggerFactory)) as ILoggerFactory
             ?? NullLoggerFactory.Instance;
         _logger = _loggerFactory.CreateLogger<WorkflowEngine>();
@@ -831,29 +837,77 @@ public class WorkflowEngine
 
         foreach (var wait in waits)
         {
-            // Ask the transition what correlated message it awaits (if any).
-            if (AwaitedMessage(instance, wait) is not { } awaited)
-                continue;
+            // A wait may await a correlated message, a deadline, or (in principle) both.
+            var awaited = AwaitedMessage(instance, wait);
+            var due = await ResolveDeadlineAsync(instance, wait, ct: default);
 
-            if (!string.IsNullOrEmpty(awaited.CorrelationValue))
-                await _correlationStore.RegisterAsync(awaited.MessageType, awaited.CorrelationValue, instance.Id);
+            if (awaited is { } m && !string.IsNullOrEmpty(m.CorrelationValue))
+                await _correlationStore.RegisterAsync(m.MessageType, m.CorrelationValue, instance.Id);
 
             await AppendAsync(instance, new WorkflowSuspendedEvent
             {
                 WorkflowInstanceId = instance.Id,
                 WorkflowName = instance.Workflow.Name ?? string.Empty,
                 WaitingTransitionId = wait.Id,
-                MessageType = awaited.MessageType,
-                CorrelationValue = awaited.CorrelationValue
+                MessageType = awaited?.MessageType ?? string.Empty,
+                CorrelationValue = awaited?.CorrelationValue ?? string.Empty,
+                Deadline = due
             });
 
             _logger.LogInformation(
                 "Workflow {InstanceId} parked on transition '{TransitionId}' " +
-                "(type={MessageType}, correlation={CorrelationValue})",
-                instance.Id, wait.Id, awaited.MessageType, awaited.CorrelationValue);
+                "(type={MessageType}, correlation={CorrelationValue}, deadline={Deadline})",
+                instance.Id, wait.Id, awaited?.MessageType ?? "", awaited?.CorrelationValue ?? "", due);
         }
 
         instance.Status = WorkflowInstanceStatus.Waiting;
+    }
+
+    /// <summary>
+    /// Compute and register the deadline for a wait, if it has one. The deadline is anchored at
+    /// first park: if one is already registered (a re-park of the same wait), the existing value is
+    /// kept so the deadline is not extended. Returns the absolute due time, or null if no deadline.
+    /// </summary>
+    private async Task<DateTimeOffset?> ResolveDeadlineAsync(WorkflowInstance instance, Transition wait, CancellationToken ct)
+    {
+        if (AwaitedDeadline(instance, wait) is not { } computed)
+            return null;
+
+        var existing = await _deadlineStore.GetAsync(instance.Id, wait.Id, ct);
+        var due = existing ?? computed;
+        if (existing is null)
+            await _deadlineStore.RegisterAsync(instance.Id, wait.Id, due, ct);
+        return due;
+    }
+
+    /// <summary>
+    /// When one branch of a wait wins (a message resumed, or a deadline elapsed), remove the
+    /// registrations of the sibling waits sharing the same input place — otherwise a later trigger
+    /// for a sibling would reconstitute the (pre-resolution) park snapshot and fire spuriously. The
+    /// token is still resting at this point, so sibling correlation values are readable.
+    /// </summary>
+    private async Task DeregisterSiblingWaitsAsync(WorkflowInstance instance, Transition winner, CancellationToken ct)
+    {
+        var inputPlaces = winner.IncomingArcs
+            .Select(a => a.Source as Place)
+            .Where(p => p != null)
+            .Cast<Place>();
+
+        foreach (var place in inputPlaces)
+        {
+            var siblings = place.OutgoingArcs
+                .Select(a => a.Target as Transition)
+                .Where(t => t != null && t.Id != winner.Id && t is ITriggeredTransition)
+                .Cast<Transition>();
+
+            foreach (var sibling in siblings)
+            {
+                if (AwaitedMessage(instance, sibling) is { } m && !string.IsNullOrEmpty(m.CorrelationValue))
+                    await _correlationStore.RemoveAsync(m.MessageType, m.CorrelationValue, ct);
+                if (AwaitedDeadline(instance, sibling) is not null)
+                    await _deadlineStore.RemoveAsync(instance.Id, sibling.Id, ct);
+            }
+        }
     }
 
     /// <summary>
@@ -890,6 +944,11 @@ public class WorkflowEngine
     /// <summary>The correlated message this transition awaits (null if it is not a message wait).</summary>
     private static CorrelatedWait? AwaitedMessage(WorkflowInstance instance, Transition transition)
         => (transition as ITriggeredTransition)?.AwaitedMessage(RestingTokenData(instance, transition));
+
+    /// <summary>The absolute deadline this transition awaits (null if it is not a deadline wait).</summary>
+    private DateTimeOffset? AwaitedDeadline(WorkflowInstance instance, Transition transition)
+        => (transition as ITriggeredTransition)?.AwaitedDeadline(
+            RestingTokenData(instance, transition), _timeProvider.GetUtcNow());
 
     /// <summary>The firing context for a transition: the per-instance message payload, if any.</summary>
     private static ITransitionFiringContext FiringContextFor(WorkflowInstance instance, Transition transition)
@@ -976,14 +1035,18 @@ public class WorkflowEngine
                 return null;
             }
 
-            // 6. Stage the payload so TryReserveTransition merges it into the token data.
+            // 6. The message won any race on its place — drop sibling waits' registrations (e.g. a
+            //    timed sibling's deadline) so a later trigger for them does not fire spuriously.
+            await DeregisterSiblingWaitsAsync(instance, mt, ct);
+
+            // 7. Stage the payload so TryReserveTransition merges it into the token data.
             var pendingData = new TokenData();
             if (payload != null)
                 foreach (var kvp in payload)
                     pendingData.SetValue(kvp.Key, kvp.Value);
             instance.SetPendingMessage(mt.Id, pendingData);
 
-            // 7. Record the resume in the event log.
+            // 8. Record the resume in the event log.
             await AppendAsync(instance, new WorkflowResumedEvent
             {
                 WorkflowInstanceId = instance.Id,
@@ -996,8 +1059,102 @@ public class WorkflowEngine
                 "Resuming workflow {InstanceId} for ({MessageType}, {CorrelationValue})",
                 instanceId, messageType, correlationValue);
 
-            // 8. Step: the pending message makes the MessageTransition eligible, so the first
+            // 9. Step: the pending message makes the MessageTransition eligible, so the first
             //    StepInstance call fires it normally (with full error-handling / recovery).
+            instance.Status = WorkflowInstanceStatus.Running;
+            await ExecuteToCompletion(instance);
+            return instance;
+        }
+        finally
+        {
+            sem.Release();
+        }
+    }
+
+    /// <summary>
+    /// Fire the deadline of a parked timed wait and resume execution — the timed analogue of
+    /// <see cref="Resume"/>, called by an external scheduler when a deadline elapses.
+    ///
+    /// The engine reconstitutes the instance from its latest snapshot, fires the timed transition
+    /// (its timeout branch), and continues stepping. It is a no-op (returns null) if the deadline is
+    /// no longer live — already fired, or the racing message already won (the registration was
+    /// removed) — or if called before the deadline (a defensive guard against an early scheduler).
+    ///
+    /// The <paramref name="workflow"/> definition must be structurally identical to the one that
+    /// produced the snapshot. The host is responsible for maintaining a name → WorkflowNet registry.
+    /// </summary>
+    public async Task<WorkflowInstance?> ExpireWait(
+        WorkflowNet workflow,
+        string instanceId,
+        string transitionId,
+        CancellationToken ct = default)
+    {
+        if (workflow == null) throw new ArgumentNullException(nameof(workflow));
+        if (instanceId == null) throw new ArgumentNullException(nameof(instanceId));
+        if (transitionId == null) throw new ArgumentNullException(nameof(transitionId));
+
+        var sem = _resumeLocks.GetOrAdd(instanceId, _ => new SemaphoreSlim(1, 1));
+        await sem.WaitAsync(ct);
+        try
+        {
+            // The deadline registration is the authority on "this timeout is still live". If a
+            // racing message already won, the message resume removed it → no-op.
+            var due = await _deadlineStore.GetAsync(instanceId, transitionId, ct);
+            if (due is null)
+            {
+                _logger.LogDebug("ExpireWait: no live deadline for {Instance}/{Transition}; ignoring",
+                    instanceId, transitionId);
+                return null;
+            }
+
+            // Defensive: never fire a timeout before its deadline, even if a scheduler asks early.
+            if (_timeProvider.GetUtcNow() < due.Value)
+            {
+                _logger.LogWarning("ExpireWait for {Instance}/{Transition} called before its deadline ({Due}); ignoring",
+                    instanceId, transitionId, due.Value);
+                return null;
+            }
+
+            var snapshot = await _snapshotStore.LoadLatestAsync(instanceId, ct);
+            if (snapshot == null)
+            {
+                _logger.LogWarning("ExpireWait: no snapshot found for instance {InstanceId}; " +
+                    "ensure a durable ISnapshotStore is configured", instanceId);
+                return null;
+            }
+
+            var instance = RestartFromSnapshot(workflow, snapshot);
+
+            // Guard: the timed transition must still be an enabled wait in the reconstituted marking.
+            var timed = instance.Workflow.GetEnabledTransitions(instance.Marking)
+                .FirstOrDefault(t => t.Id == transitionId && t is ITriggeredTransition);
+            if (timed == null)
+            {
+                _logger.LogWarning("ExpireWait: stale — transition {TransitionId} no longer waiting in {InstanceId}",
+                    transitionId, instanceId);
+                await _deadlineStore.RemoveAsync(instanceId, transitionId, ct);
+                return null;
+            }
+
+            // The timeout won the race — drop the sibling message wait's correlation so a late
+            // reply no-ops, and consume this deadline registration.
+            await DeregisterSiblingWaitsAsync(instance, timed, ct);
+            await _deadlineStore.RemoveAsync(instanceId, transitionId, ct);
+
+            // Stage an (empty) trigger so the timed transition fires on the next step.
+            instance.SetPendingMessage(transitionId, new TokenData());
+
+            await AppendAsync(instance, new WaitTimedOutEvent
+            {
+                WorkflowInstanceId = instance.Id,
+                WorkflowName = instance.Workflow.Name ?? string.Empty,
+                TransitionId = transitionId,
+                DueUtc = due.Value
+            });
+
+            _logger.LogInformation("Timeout fired for {Instance}/{Transition} (due {Due})",
+                instanceId, transitionId, due.Value);
+
             instance.Status = WorkflowInstanceStatus.Running;
             await ExecuteToCompletion(instance);
             return instance;

@@ -1,6 +1,6 @@
 # Message Waits, Suspension, and Resumption — Design Note
 
-Status: **Phase 1 implemented** (57 PetriNet + 95 WorkflowNet tests green). This note pins down the semantics of a workflow instance that
+Status: **Phases 1–2 implemented** (57 PetriNet + 104 WorkflowNet tests green). This note pins down the semantics of a workflow instance that
 **parks** on an external-message wait — persisting itself and releasing its in-memory object — and
 is later **reconstituted and resumed** when a correlated message arrives (e.g. a customer's reply
 email lands in an inbound handler).
@@ -285,9 +285,12 @@ New status: `Waiting` — parked on at least one message wait, no eligible trans
 1. ✅ **Core suspend/resume (no timeout).** `Waiting` status; eligibility partition + park in
    `StepInstance`; `ICorrelationStore` (+ in-memory/null); `engine.Resume`; suspended/resumed
    events; per-instance resume serialization. 11 tests in `MessageWaitTests.cs`.
-2. **Deadlines.** `WorkflowSuspendedEvent.Deadline`; `engine.ExpireWait`; the message/timed race
-   (§6); `TimedTransition` honoring; `WaitTimedOutEvent`.
-3. **Ergonomics.** `ReceiveOrTimeout` builder sugar; the OrderFulfillment sample; README updates.
+2. ✅ **Deadlines.** `WorkflowSuspendedEvent.Deadline`; `engine.ExpireWait`; the message/timed race
+   (§6); `TimedTransition` honoring (implements `ITriggeredTransition.AwaitedDeadline`);
+   `WaitTimedOutEvent`; `IDeadlineStore` (+ in-memory/null); injected `TimeProvider`; the
+   `ReceiveOrTimeout` builder; proactive sibling-deregistration (see §13). 9 tests in
+   `MessageWaitTimeoutTests.cs`.
+3. **Ergonomics.** Broader builder sugar; the OrderFulfillment sample; README updates.
    `ManualTransition` (human task) can fold onto the same machinery as a follow-on.
 
 ## 12. Open questions
@@ -304,3 +307,91 @@ New status: `Waiting` — parked on at least one message wait, no eligible trans
 - **Cancelling a wait without a message or timeout.** An external "abandon this instance" signal
   (BPMN message/cancel boundary) — likely a thin variant of `ExpireWait` routing to a cancel path;
   out of scope until needed.
+
+## 13. Phase 2 implementation plan (deadlines) — IN PROGRESS
+
+Branch `feature/message-wait-timeout`. Settled decisions: scheduler owns timing (engine is
+clock-free in stepping); the timer reuses the message trigger mechanics (a staged pending payload
+makes the transition fire); single `ITriggeredTransition`; separate `IDeadlineStore` interface
+(shareable implementation); `ReceiveOrTimeout` builder folded into this phase to make the race
+testable; inject `TimeProvider` for park-time deadline computation.
+
+**Correction during implementation — proactive sibling-deregistration is REQUIRED (not deferred).**
+Reconstitution (`RestartFromSnapshot`) loads the *park* snapshot and does not replay events, so the
+snapshot always shows the token at the shared place. If one branch wins and the instance runs on, a
+later trigger for the losing branch would reconstitute that stale snapshot and fire spuriously — the
+marking guard cannot detect a sibling win. The reliable authority is the **registration store**
+(exactly as Phase 1 gates `Resume` on `ResolveAsync`). So: when one branch wins, remove the
+sibling's registration; and `ExpireWait` gates on `IDeadlineStore.GetAsync` presence. With the
+per-instance lock, that is correct.
+
+### Components
+
+1. **`ITriggeredTransition`** (WorkflowTransitions.cs) — convert to default interface methods so each
+   kind overrides only what it needs:
+   - `bool CanAutoFire(ctx) => ctx.DeliveredData is not null;` (default: fires when a trigger is staged)
+   - `void AugmentInputData(ctx, merged) { }` (default no-op)
+   - `CorrelatedWait? AwaitedMessage(restingToken) => null;`
+   - `DateTimeOffset? AwaitedDeadline(restingToken, nowUtc) => null;` (NEW)
+   - `MessageTransition` overrides `AugmentInputData` + `AwaitedMessage` (drops its explicit
+     `CanAutoFire` — uses the default). `TimedTransition` overrides `AwaitedDeadline` only.
+
+2. **`TimedTransition`** — `: Transition, ITriggeredTransition`; `Delay` (TimeSpan),
+   `ScheduledTime` (change to `DateTimeOffset?`); `AwaitedDeadline => ScheduledTime ?? (Delay > 0 ?
+   now + Delay : null)`.
+
+3. **`IDeadlineStore.cs`** (new) — `RegisterAsync(instanceId, transitionId, dueUtc)`,
+   `GetAsync(instanceId, transitionId) → DateTimeOffset?`, `RemoveAsync(instanceId, transitionId)`,
+   `DueBeforeAsync(asOfUtc) → IReadOnlyList<DueDeadline>`; `DueDeadline(InstanceId, TransitionId,
+   DueUtc)`; `InMemoryDeadlineStore` + `NullDeadlineStore` (Get→null, DueBefore→empty).
+
+4. **Events** — `WorkflowSuspendedEvent.Deadline` (`DateTimeOffset?`, nullable, default null);
+   `WaitTimedOutEvent { TransitionId, DueUtc }`.
+
+5. **Engine** — inject `TimeProvider` (default `TimeProvider.System`) + `IDeadlineStore` (default
+   `NullDeadlineStore`).
+   - `ParkInstanceAsync`: per wait, also compute/anchor the deadline. `ResolveDeadlineAsync(wait)`:
+     `due0 = AwaitedDeadline(wait); if null return null; existing = GetAsync(id, wait.Id); due =
+     existing ?? due0; if existing is null RegisterAsync(id, wait.Id, due); return due;` (the
+     `existing` check anchors the deadline across re-parks). Put `due` on the `WorkflowSuspendedEvent`.
+   - Adapter `AwaitedDeadline(instance, t)` = `(t as ITriggeredTransition)?.AwaitedDeadline(
+     RestingTokenData(instance, t), _timeProvider.GetUtcNow())` (instance method — uses the clock).
+   - `ExpireWait(workflow, instanceId, transitionId, ct)`: lock; `due = GetAsync(...)`; if `due is
+     null` → no-op (not live); if `now < due` → defensive no-op; load snapshot; reconstitute; guard
+     the timed transition is still an enabled `ITriggeredTransition` (else Remove + no-op);
+     `DeregisterSiblingWaitsAsync` (removes the sibling message correlation); `RemoveAsync(deadline)`;
+     stage empty pending trigger; append `WaitTimedOutEvent`; `Running`; `ExecuteToCompletion`.
+   - `Resume`: add `DeregisterSiblingWaitsAsync(instance, winner)` after `FindWaitingTransition`,
+     before staging (removes the sibling timed deadline).
+   - `DeregisterSiblingWaitsAsync(instance, winner)`: for each input place of `winner`, for each
+     other outgoing `ITriggeredTransition` sibling, remove its correlation (`AwaitedMessage`) and
+     deadline (`AwaitedDeadline` non-null → `RemoveAsync(id, sibling.Id)`). Token is still resting at
+     this point, so correlation values are readable.
+
+6. **Builder** — `ReceiveOrTimeout(messageType, correlationKey, Action<BranchBuilder> onReply,
+   TimeSpan timeout, Action<BranchBuilder> onTimeout)` on `ActivityWorkflowBuilder` (+ a
+   `BranchBuilder` wrapper). Wiring: from `_currentOutput`, add a `MessageTransition` (type+key,
+   `PassthroughActivity`) → replyStart, and a `TimedTransition` (Delay) → timeoutStart (free-choice
+   XOR: both out of the same place). Build the two branches via `BranchBuilder`; XOR-join both
+   outputs into a join place (reuse `XorJoinActivity` merge transitions, like `DecisionBuilder.Join`).
+   `_currentOutput = join`. Not a concurrent region.
+
+### Test plan (MessageWaitTimeoutTests.cs)
+
+- timeout fires → timeout branch runs, reply branch does not, status Completed (driven via a fake
+  clock, then `DueBeforeAsync` → `ExpireWait`).
+- reply before deadline → reply branch runs; then a late `ExpireWait` finds no live deadline (Resume
+  removed it) → no-op.
+- `ExpireWait` before deadline (defensive) → no-op, instance stays Waiting.
+- timeout wins, then late `Resume` → correlation removed by timeout-win → no-op.
+- `WorkflowSuspendedEvent`: two events at park — the timed one has `Deadline` set, the message one
+  has correlation set + `Deadline` null.
+- `IDeadlineStore`: `DueBeforeAsync` returns only due entries; `NullDeadlineStore` → empty/null.
+- fake clock: minimal `TimeProvider` subclass overriding `GetUtcNow()`.
+
+### Status
+
+✅ **Implemented** on `feature/message-wait-timeout` (161 tests green: 57 PetriNet + 104 WorkflowNet).
+All components above landed, plus proactive sibling-deregistration (the correctness fix). The
+`ReceiveOrTimeout` builder was folded in as planned. Remaining for Phase 3: broader builder sugar,
+the OrderFulfillment sample wait step, README, and `ManualTransition` honoring.
