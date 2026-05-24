@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -50,19 +52,26 @@ public class WorkflowEngine
     private readonly IWorkflowEventStore _eventStore;
     private readonly ISnapshotStore _snapshotStore;
     private readonly ISnapshotPolicy _snapshotPolicy;
+    private readonly ICorrelationStore _correlationStore;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
+
+    // Per-instance locks so that concurrent Resume() calls for the same instance are serialized.
+    // Entries are never removed; locks are lightweight and instances are finite.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _resumeLocks = new();
 
     public WorkflowEngine(
         IServiceProvider? serviceProvider = null,
         IWorkflowEventStore? eventStore = null,
         ISnapshotStore? snapshotStore = null,
-        ISnapshotPolicy? snapshotPolicy = null)
+        ISnapshotPolicy? snapshotPolicy = null,
+        ICorrelationStore? correlationStore = null)
     {
         _serviceProvider = serviceProvider ?? new DefaultServiceProvider();
         _eventStore = eventStore ?? NullWorkflowEventStore.Instance;
         _snapshotStore = snapshotStore ?? NullSnapshotStore.Instance;
         _snapshotPolicy = snapshotPolicy ?? NeverSnapshotPolicy.Instance;
+        _correlationStore = correlationStore ?? NullCorrelationStore.Instance;
         _loggerFactory = _serviceProvider.GetService(typeof(ILoggerFactory)) as ILoggerFactory
             ?? NullLoggerFactory.Instance;
         _logger = _loggerFactory.CreateLogger<WorkflowEngine>();
@@ -147,8 +156,26 @@ public class WorkflowEngine
         instance.Status = WorkflowInstanceStatus.Running;
 
         var enabledTransitions = instance.Workflow.GetEnabledTransitions(instance.Marking).ToList();
-        if (!enabledTransitions.Any())
+
+        // ===== ELIGIBILITY PARTITION =====
+        // Each transition decides for itself whether it may fire now (CanAutoFire). A message
+        // wait reports false until Resume() delivers its payload; ordinary transitions always
+        // fire when enabled. Transitions that decline become the set we may park on.
+        var eligible = new List<Transition>();
+        var waits = new List<Transition>();
+        foreach (var t in enabledTransitions)
+            (CanAutoFire(instance, t) ? eligible : waits).Add(t);
+
+        if (!eligible.Any())
         {
+            if (waits.Any())
+            {
+                // Token(s) resting before transitions that are waiting for an external trigger:
+                // park the instance (snapshot + register correlations + Waiting status).
+                await ParkInstanceAsync(instance, waits);
+                return false;
+            }
+
             instance.Status = WorkflowInstanceStatus.Failed;
             var deadlock = new InvalidOperationException(
                 "No enabled transitions and workflow is not complete (deadlock)");
@@ -158,11 +185,11 @@ public class WorkflowEngine
         }
 
         // ===== VAN DER AALST STEP RULE — maximal concurrent firing =====
-        // Reserve (consume input tokens) for ALL enabled transitions synchronously before
+        // Reserve (consume input tokens) for ALL eligible transitions synchronously before
         // launching any async work. This is the conflict-resolution gate: if two transitions
         // compete for the same token (XOR-conflict), the first reservation wins and the
         // second TryReserve call finds the place empty and returns null.
-        var reserved = enabledTransitions
+        var reserved = eligible
             .Select(t => TryReserveTransition(instance, t))
             .Where(r => r != null)
             .Cast<ReservedTransition>()
@@ -334,6 +361,11 @@ public class WorkflowEngine
 
         // ===== VAN DER AALST GUARD CONDITIONS =====
         var mergedInputData = MergeInputData(inputSlots.SelectMany(s => s.Tokens));
+
+        // Let the transition fold in any out-of-band input (e.g. a delivered message payload).
+        // No-op for ordinary transitions.
+        AugmentInputData(instance, transition, mergedInputData);
+
         if (!transition.Guard(ToDictionary(mergedInputData)))
         {
             _logger.LogDebug("Transition guard evaluated false: {TransitionId}", transition.Id);
@@ -781,6 +813,199 @@ public class WorkflowEngine
             nameof(Activity.Compensate),
             new[] { typeof(IActivityContext), typeof(IToken), typeof(WorkflowError) });
         return method is not null && method.DeclaringType != typeof(Activity);
+    }
+
+    // ─── Message-wait: park and resume ──────────────────────────────────────
+
+    /// <summary>
+    /// Park the instance on one or more transitions waiting for an external trigger: snapshot
+    /// unconditionally, register each correlated message in the store, append a
+    /// WorkflowSuspendedEvent per wait, and set status Waiting. ExecuteToCompletion then stops
+    /// (loop gates on Running/Pending).
+    /// </summary>
+    private async Task ParkInstanceAsync(WorkflowInstance instance, List<Transition> waits)
+    {
+        // Snapshot unconditionally — the in-memory object may be discarded after this returns.
+        var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence);
+        await _snapshotStore.SaveAsync(snapshot);
+
+        foreach (var wait in waits)
+        {
+            // Ask the transition what correlated message it awaits (if any).
+            if (AwaitedMessage(instance, wait) is not { } awaited)
+                continue;
+
+            if (!string.IsNullOrEmpty(awaited.CorrelationValue))
+                await _correlationStore.RegisterAsync(awaited.MessageType, awaited.CorrelationValue, instance.Id);
+
+            await AppendAsync(instance, new WorkflowSuspendedEvent
+            {
+                WorkflowInstanceId = instance.Id,
+                WorkflowName = instance.Workflow.Name ?? string.Empty,
+                WaitingTransitionId = wait.Id,
+                MessageType = awaited.MessageType,
+                CorrelationValue = awaited.CorrelationValue
+            });
+
+            _logger.LogInformation(
+                "Workflow {InstanceId} parked on transition '{TransitionId}' " +
+                "(type={MessageType}, correlation={CorrelationValue})",
+                instance.Id, wait.Id, awaited.MessageType, awaited.CorrelationValue);
+        }
+
+        instance.Status = WorkflowInstanceStatus.Waiting;
+    }
+
+    /// <summary>
+    /// Find the enabled transition whose awaited message type and correlation value match the
+    /// delivered message. Returns null if no matching wait is found (stale delivery). An unkeyed
+    /// wait (empty correlation value) matches on message type alone.
+    /// </summary>
+    private static Transition? FindWaitingTransition(WorkflowInstance instance,
+        string messageType, string correlationValue)
+    {
+        return instance.Workflow.GetEnabledTransitions(instance.Marking)
+            .FirstOrDefault(t => AwaitedMessage(instance, t) is { } awaited
+                && awaited.MessageType == messageType
+                && (string.IsNullOrEmpty(awaited.CorrelationValue) || awaited.CorrelationValue == correlationValue));
+    }
+
+    // ─── Triggered-transition dispatch adapters ──────────────────────────────
+    // The engine works with the formal Transition base; these adapters route firing decisions
+    // to a transition's ITriggeredTransition behaviour when it has one, applying the default
+    // (fire-when-enabled, no extra input, not a message wait) otherwise. This is the single
+    // capability test per concern — there are no concrete-type checks elsewhere.
+
+    /// <summary>Whether the engine may fire this transition now (default true for non-triggered kinds).</summary>
+    private static bool CanAutoFire(WorkflowInstance instance, Transition transition)
+        => transition is not ITriggeredTransition tt || tt.CanAutoFire(FiringContextFor(instance, transition));
+
+    /// <summary>Fold any out-of-band input the transition carries into the merged token data (no-op otherwise).</summary>
+    private static void AugmentInputData(WorkflowInstance instance, Transition transition, TokenData mergedInputData)
+    {
+        if (transition is ITriggeredTransition tt)
+            tt.AugmentInputData(FiringContextFor(instance, transition), mergedInputData);
+    }
+
+    /// <summary>The correlated message this transition awaits (null if it is not a message wait).</summary>
+    private static CorrelatedWait? AwaitedMessage(WorkflowInstance instance, Transition transition)
+        => (transition as ITriggeredTransition)?.AwaitedMessage(RestingTokenData(instance, transition));
+
+    /// <summary>The firing context for a transition: the per-instance message payload, if any.</summary>
+    private static ITransitionFiringContext FiringContextFor(WorkflowInstance instance, Transition transition)
+        => new FiringContext(instance.GetPendingMessage(transition.Id));
+
+    /// <summary>Data of the token resting on the transition's (single) occupied input place, or null.</summary>
+    private static TokenData? RestingTokenData(WorkflowInstance instance, Transition transition)
+    {
+        var place = transition.IncomingArcs
+            .Select(a => a.Source as Place)
+            .FirstOrDefault(p => p != null && instance.Marking.CountAt(p) > 0);
+        return place == null ? null : instance.Marking.TokensAt(place).FirstOrDefault()?.Data;
+    }
+
+    private sealed record FiringContext(TokenData? DeliveredData) : ITransitionFiringContext;
+
+    /// <summary>
+    /// Deliver a message to a parked workflow instance and resume execution.
+    ///
+    /// The engine resolves the waiting instance from the correlation store, reconstitutes it
+    /// from the latest snapshot, merges the message payload into the waiting transition's input
+    /// token, fires the transition (via the normal step machinery), then continues stepping to
+    /// completion (or the next park/failure).
+    ///
+    /// Returns the resumed instance (in whatever terminal or Waiting status it reaches), or null
+    /// if no instance is registered for the given (messageType, correlationValue) — which is the
+    /// idempotent no-op for duplicate or stale deliveries.
+    ///
+    /// The <paramref name="workflow"/> definition must be structurally identical to the one that
+    /// produced the snapshot. The host is responsible for maintaining a name → WorkflowNet registry.
+    /// </summary>
+    public async Task<WorkflowInstance?> Resume(
+        WorkflowNet workflow,
+        string messageType,
+        string correlationValue,
+        IReadOnlyDictionary<string, object>? payload = null,
+        CancellationToken ct = default)
+    {
+        if (workflow == null) throw new ArgumentNullException(nameof(workflow));
+        if (messageType == null) throw new ArgumentNullException(nameof(messageType));
+        if (correlationValue == null) throw new ArgumentNullException(nameof(correlationValue));
+
+        // 1. Resolve — quick check before acquiring the per-instance lock.
+        var instanceId = await _correlationStore.ResolveAsync(messageType, correlationValue, ct);
+        if (instanceId == null)
+        {
+            _logger.LogDebug("Resume: no instance waiting for ({MessageType}, {CorrelationValue})",
+                messageType, correlationValue);
+            return null;
+        }
+
+        // 2. Serialize per instance to prevent concurrent resumes from double-firing.
+        var sem = _resumeLocks.GetOrAdd(instanceId, _ => new SemaphoreSlim(1, 1));
+        await sem.WaitAsync(ct);
+        try
+        {
+            // Re-check after acquiring the lock — a concurrent Resume may have consumed it.
+            var checkId = await _correlationStore.ResolveAsync(messageType, correlationValue, ct);
+            if (checkId == null) return null;
+
+            // 3. Load snapshot and reconstitute.
+            var snapshot = await _snapshotStore.LoadLatestAsync(instanceId, ct);
+            if (snapshot == null)
+            {
+                _logger.LogWarning("Resume: no snapshot found for instance {InstanceId}; " +
+                    "ensure a durable ISnapshotStore is configured", instanceId);
+                return null;
+            }
+
+            var instance = RestartFromSnapshot(workflow, snapshot);
+
+            // 4. Consume the registration before firing (idempotency: a later duplicate
+            //    delivery finds nothing and no-ops, even if the fire below fails).
+            await _correlationStore.RemoveAsync(messageType, correlationValue, ct);
+
+            // 5. Guard: confirm the reconstituted marking still has the expected wait.
+            var mt = FindWaitingTransition(instance, messageType, correlationValue);
+            if (mt == null)
+            {
+                _logger.LogWarning(
+                    "Resume: stale registration — no waiting transition for " +
+                    "({MessageType}, {CorrelationValue}) in instance {InstanceId}",
+                    messageType, correlationValue, instanceId);
+                return null;
+            }
+
+            // 6. Stage the payload so TryReserveTransition merges it into the token data.
+            var pendingData = new TokenData();
+            if (payload != null)
+                foreach (var kvp in payload)
+                    pendingData.SetValue(kvp.Key, kvp.Value);
+            instance.SetPendingMessage(mt.Id, pendingData);
+
+            // 7. Record the resume in the event log.
+            await AppendAsync(instance, new WorkflowResumedEvent
+            {
+                WorkflowInstanceId = instance.Id,
+                WorkflowName = instance.Workflow.Name ?? string.Empty,
+                MessageType = messageType,
+                CorrelationValue = correlationValue
+            });
+
+            _logger.LogInformation(
+                "Resuming workflow {InstanceId} for ({MessageType}, {CorrelationValue})",
+                instanceId, messageType, correlationValue);
+
+            // 8. Step: the pending message makes the MessageTransition eligible, so the first
+            //    StepInstance call fires it normally (with full error-handling / recovery).
+            instance.Status = WorkflowInstanceStatus.Running;
+            await ExecuteToCompletion(instance);
+            return instance;
+        }
+        finally
+        {
+            sem.Release();
+        }
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────────

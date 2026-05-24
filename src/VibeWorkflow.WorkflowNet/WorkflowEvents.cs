@@ -162,3 +162,39 @@ public record RecoveryPointEscalatedEvent : WorkflowEvent
     public required string ErrorMessage { get; init; }
     public string? ErrorType { get; init; }
 }
+
+// ─── Message-wait / suspension events ────────────────────────────────────────
+// Published when an instance parks on a message-wait transition (no auto-fire-eligible
+// transitions remain). One event per waiting transition so the log captures every
+// registered correlation. The engine reconstitutes the instance on Resume() and fires
+// the matched transition, then publishes WorkflowResumedEvent.
+
+/// <summary>
+/// Published when the instance parks on a message-wait transition.
+/// The instance is snapshotted and its correlation registered; it will be
+/// reconstituted by engine.Resume() when a matching message arrives.
+/// </summary>
+public record WorkflowSuspendedEvent : WorkflowEvent
+{
+    /// <summary>Id of the MessageTransition the instance is waiting on.</summary>
+    public required string WaitingTransitionId { get; init; }
+
+    /// <summary>The message type the transition is listening for.</summary>
+    public required string MessageType { get; init; }
+
+    /// <summary>
+    /// The correlation value read from the parked token's CorrelationKey field.
+    /// Used with MessageType to look up this instance in the correlation store.
+    /// </summary>
+    public required string CorrelationValue { get; init; }
+}
+
+/// <summary>
+/// Published at the start of Resume(), after the correlation is consumed and before
+/// the matched message transition fires.
+/// </summary>
+public record WorkflowResumedEvent : WorkflowEvent
+{
+    public required string MessageType { get; init; }
+    public required string CorrelationValue { get; init; }
+}
