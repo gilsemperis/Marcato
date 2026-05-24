@@ -124,7 +124,11 @@ public abstract class Transition : Node
 }
 
 /// <summary>
-/// Automatic transition - fires immediately when enabled
+/// Automatic transition - fires immediately when enabled.
+///
+/// This is the fundamental Petri-net transition: enabled implies fireable. Workflow-orchestration
+/// transition kinds that wait for an external trigger (message / manual / timed) live in the
+/// VibeWorkflow.WorkflowNet layer, not in the formal core.
 /// </summary>
 public class AutomaticTransition : Transition
 {
@@ -132,63 +136,4 @@ public class AutomaticTransition : Transition
     /// Whether this transition should auto-execute when enabled
     /// </summary>
     public bool AutoExecute { get; set; } = true;
-}
-
-/// <summary>
-/// Manual transition - requires explicit user action
-/// </summary>
-public class ManualTransition : Transition
-{
-    /// <summary>
-    /// Required role/permission to execute this transition
-    /// </summary>
-    public string? RequiredRole { get; set; }
-}
-
-/// <summary>
-/// Timed transition - fires after a delay or at scheduled time
-/// </summary>
-public class TimedTransition : Transition
-{
-    /// <summary>
-    /// Delay before transition fires
-    /// </summary>
-    public TimeSpan Delay { get; set; }
-
-    /// <summary>
-    /// Specific time when transition should fire
-    /// </summary>
-    public DateTime? ScheduledTime { get; set; }
-}
-
-/// <summary>
-/// Message transition - waits for external message/event
-/// </summary>
-public class MessageTransition : Transition
-{
-    /// <summary>
-    /// Type of message to wait for
-    /// </summary>
-    public string MessageType { get; set; } = string.Empty;
-
-    /// <summary>
-    /// Correlation key to match incoming messages
-    /// </summary>
-    public string? CorrelationKey { get; set; }
-}
-
-/// <summary>
-/// Sub-workflow transition - executes a nested workflow
-/// </summary>
-public class SubWorkflowTransition : Transition
-{
-    /// <summary>
-    /// ID of the sub-workflow to execute
-    /// </summary>
-    public string SubWorkflowId { get; set; } = string.Empty;
-
-    /// <summary>
-    /// Whether to wait for sub-workflow completion
-    /// </summary>
-    public bool WaitForCompletion { get; set; } = true;
 }

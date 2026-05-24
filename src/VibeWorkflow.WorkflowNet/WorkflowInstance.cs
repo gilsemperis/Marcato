@@ -77,6 +77,29 @@ public class WorkflowInstance
             if (sequenceNumber > _lastEventSequence) _lastEventSequence = sequenceNumber;
     }
 
+    // ─── Message-wait state (engine-side; never snapshotted) ─────────────────
+    // When Resume delivers a message, the payload is stored here keyed by transition id.
+    // StepInstance merges it into the reserved input data when that MessageTransition fires,
+    // making the transition eligible for one step without exposing this as a net-level concept.
+
+    private readonly Dictionary<string, TokenData> _pendingMessages = new();
+
+    internal void SetPendingMessage(string transitionId, TokenData payload)
+    {
+        lock (_pendingMessages) _pendingMessages[transitionId] = payload;
+    }
+
+    internal TokenData? GetPendingMessage(string transitionId)
+    {
+        lock (_pendingMessages)
+            return _pendingMessages.TryGetValue(transitionId, out var p) ? p : null;
+    }
+
+    internal bool HasPendingMessage(string transitionId)
+    {
+        lock (_pendingMessages) return _pendingMessages.ContainsKey(transitionId);
+    }
+
     // ─── Recovery state (engine-side; never snapshotted) ─────────────────────
     // A recovery point pushes a frame on entry and pops it on clean exit, so the stack
     // brackets the active scopes. The innermost frame is the rollback anchor. This state
@@ -164,6 +187,14 @@ public enum WorkflowInstanceStatus
     /// Instance was cancelled
     /// </summary>
     Cancelled,
+
+    /// <summary>
+    /// Instance is parked on one or more message-wait transitions and has no
+    /// auto-fire-eligible transitions. The instance has been snapshotted and its
+    /// correlation(s) registered; it will be reconstituted by engine.Resume() when
+    /// a matching message arrives.
+    /// </summary>
+    Waiting,
 
     /// <summary>
     /// Instance failed and was cleanly rolled back: every completed activity's
