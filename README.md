@@ -1,4 +1,4 @@
-# VibeWorkflow
+# Marcato Workflow Orchestration Library
 
 A .NET 10 workflow engine built on Petri net theory, providing a clean activity-based API for
 defining and executing complex workflows with support for sequential, parallel, and conditional
