@@ -4,10 +4,10 @@ using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
-using VibeWorkflow.PetriNet;
-using VibeWorkflow.WorkflowNet;
+using Marcato.PetriNet;
+using Marcato.WorkflowNet;
 
-namespace VibeWorkflow.Examples;
+namespace Marcato.Examples;
 
 /// <summary>
 /// Example: Parallel REST API calls with conditional processing

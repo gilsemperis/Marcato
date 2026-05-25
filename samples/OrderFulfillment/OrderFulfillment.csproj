@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\VibeWorkflow.WorkflowNet\VibeWorkflow.WorkflowNet.csproj" />
+    <ProjectReference Include="..\..\src\Marcato.WorkflowNet\Marcato.WorkflowNet.csproj" />
   </ItemGroup>
 
 </Project>

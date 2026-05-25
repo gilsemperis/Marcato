@@ -1,6 +1,6 @@
-using VibeWorkflow.WorkflowNet;
+using Marcato.WorkflowNet;
 
-namespace VibeWorkflow.Examples;
+namespace Marcato.Examples;
 
 /// <summary>
 /// Example: Retry and Accumulation Workflow using Loop Construct

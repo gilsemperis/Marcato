@@ -21,7 +21,7 @@ output token. Suspending inside such an activity checkpoints a torn seam.
 Instead, the wait is the **gap between two transitions**: the workflow's token rests on a place
 whose only outgoing transition is a `MessageTransition` (created today by the builder's
 `MessageActivity(activity, messageType, correlationKey)` — see
-[ActivityWorkflowBuilder.cs](../src/VibeWorkflow.WorkflowNet/ActivityWorkflowBuilder.cs#L113)).
+[ActivityWorkflowBuilder.cs](../src/Marcato.WorkflowNet/ActivityWorkflowBuilder.cs#L113)).
 That transition is *structurally enabled* (its input token is present) but **not eligible to fire**
 until a correlated message is delivered. With no eligible transition to fire and the instance not
 complete, the engine **parks**: it snapshots, registers a correlation, sets status `Waiting`, and
@@ -39,7 +39,7 @@ design makes the type's metadata load-bearing.
 ## 2. Eligibility vs. enabling — the one engine concept this adds
 
 Today `StepInstance`
-([WorkflowEngine.cs](../src/VibeWorkflow.WorkflowNet/WorkflowEngine.cs#L131)) treats every enabled
+([WorkflowEngine.cs](../src/Marcato.WorkflowNet/WorkflowEngine.cs#L131)) treats every enabled
 transition as fireable, and "no enabled transitions and not complete" as a **deadlock** → `Failed`.
 
 We split firing eligibility from Petri-net enabling:
@@ -109,7 +109,7 @@ entry point an inbound handler (mail webhook, queue consumer) calls:
    None → no-op (idempotent; a duplicate or stale delivery). Serialize per instance id (§7).
 2. **Reconstitute.** Load the latest snapshot + replay events after
    `snapshot.EventSequenceNumber`. `RestartFromSnapshot(workflow, snapshot)`
-   ([WorkflowEngine.cs](../src/VibeWorkflow.WorkflowNet/WorkflowEngine.cs#L530)) already rebuilds a
+   ([WorkflowEngine.cs](../src/Marcato.WorkflowNet/WorkflowEngine.cs#L530)) already rebuilds a
    `Pending` instance with the parked marking. (The workflow *definition* is supplied by the host,
    keyed by `snapshot.WorkflowName` — see open questions.)
 3. **Guard (idempotency / race).** Confirm the reconstituted instance still has a token on the input
@@ -117,7 +117,7 @@ entry point an inbound handler (mail webhook, queue consumer) calls:
    `CorrelationKey` field `== correlationValue`. If not (already resumed, or timed out and moved
    on), `ResolveAsync` is stale → remove the registration and no-op.
 4. **Fire exactly that transition.** Reuse `TryReserveTransition`
-   ([WorkflowEngine.cs](../src/VibeWorkflow.WorkflowNet/WorkflowEngine.cs#L272)) to consume the
+   ([WorkflowEngine.cs](../src/Marcato.WorkflowNet/WorkflowEngine.cs#L272)) to consume the
    parked token, **merge `payload` into the reserved input token data**
    (`ReservedTransition.MergedInputData`), then `ExecuteReservedTransitionAsync`. The transition's
    activity (e.g. `OnEmailReplyActivity`) runs with the reply fields visible on its incoming token,
@@ -236,17 +236,17 @@ park time, which in practice means it fires on the `ExpireWait`-triggered step.
 ## 9. Concrete changes (for implementation)
 
 1. **`WorkflowInstanceStatus`** — add `Waiting`
-   ([WorkflowInstance.cs](../src/VibeWorkflow.WorkflowNet/WorkflowInstance.cs#L141)). It is a *stop*
+   ([WorkflowInstance.cs](../src/Marcato.WorkflowNet/WorkflowInstance.cs#L141)). It is a *stop*
    state for `ExecuteToCompletion` (loop already gates on `Pending|Running`); `Resume` flips it back
    to `Running`.
 2. **Transition kinds + capability** — the orchestration transition kinds (`Message`/`Manual`/
    `Timed`/`SubWorkflow`) and the `ITriggeredTransition` capability (`CanAutoFire` /
    `AugmentInputData` / `AwaitedMessage`) + `ITransitionFiringContext` + `CorrelatedWait` live in
-   `WorkflowNet` ([WorkflowTransitions.cs](../src/VibeWorkflow.WorkflowNet/WorkflowTransitions.cs)).
+   `WorkflowNet` ([WorkflowTransitions.cs](../src/Marcato.WorkflowNet/WorkflowTransitions.cs)).
    The PetriNet core keeps only abstract `Transition` and `AutomaticTransition`.
 3. **`StepInstance`** — partition enabled transitions by `CanAutoFire` (§2); add the park branch
    (§3) where the deadlock check is today
-   ([WorkflowEngine.cs](../src/VibeWorkflow.WorkflowNet/WorkflowEngine.cs#L131)). The engine dispatches
+   ([WorkflowEngine.cs](../src/Marcato.WorkflowNet/WorkflowEngine.cs#L131)). The engine dispatches
    through `ITriggeredTransition` via small private adapters (`CanAutoFire` / `AugmentInputData` /
    `AwaitedMessage`) — the single capability test per concern, with no concrete-type checks.
 4. **`WorkflowEngine`** — inject `ICorrelationStore`; add `Resume(...)` and (Phase 2)
@@ -256,7 +256,7 @@ park time, which in practice means it fires on the `ExpireWait`-triggered step.
 5. **`ICorrelationStore`** + `InMemoryCorrelationStore` + `NullCorrelationStore` — new file,
    mirroring `IWorkflowEventStore.cs`.
 6. **Events** — `WorkflowSuspendedEvent`, `WorkflowResumedEvent`, and (Phase 2) `WaitTimedOutEvent`
-   in [WorkflowEvents.cs](../src/VibeWorkflow.WorkflowNet/WorkflowEvents.cs).
+   in [WorkflowEvents.cs](../src/Marcato.WorkflowNet/WorkflowEvents.cs).
 7. **Builder** (Phase 3) — a `ReceiveOrTimeout(messageType, correlationKey, onMessage, timeout,
    onTimeout)` sugar that wires the §6 race; keep `MessageActivity` as the no-timeout form. The
    coding model should confirm `MessageActivity`'s current linear wiring is reused.

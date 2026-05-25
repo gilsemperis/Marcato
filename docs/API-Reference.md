@@ -1,4 +1,4 @@
-# VibeWorkflow API Reference
+# Marcato API Reference
 
 ## Activity Base Class
 
@@ -484,8 +484,8 @@ public RepeatBuilder While(
 ## Complete Example
 
 ```csharp
-using VibeWorkflow.WorkflowNet;
-using VibeWorkflow.PetriNet;
+using Marcato.WorkflowNet;
+using Marcato.PetriNet;
 
 // Define workflow
 var workflow = new ActivityWorkflowBuilder("order-fulfillment")

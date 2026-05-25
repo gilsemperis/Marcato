@@ -1,4 +1,4 @@
-# VibeWorkflow - UML Class Design
+# Marcato - UML Class Design
 
 ## Overview
 
@@ -17,14 +17,14 @@ This document presents the class design for a C# .NET 10 implementation of Workf
 ## Package Structure
 
 ```
-VibeWorkflow.Core
+Marcato.Core
 ├── Petri Net Foundation
 ├── Workflow Net Specialization
 ├── Workflow Engine
 ├── State Management
 └── Definition & Configuration
 
-VibeWorkflow.Service
+Marcato.Service
 ├── Containerized Service
 ├── Multi-workflow Orchestration
 └── API Layer

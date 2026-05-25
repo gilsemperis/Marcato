@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>Marcato.WorkflowNet</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Gil Kirkpatrick</Authors>
+    <Description>Activity-based fluent workflow engine built on Petri net theory. Supports sequential, parallel (fork/join), conditional (decision), and looping (while) execution patterns with event sourcing and snapshot infrastructure.</Description>
+    <PackageTags>workflow petri-net wf-net activity event-sourcing</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/gilsemperis/Marcato</RepositoryUrl>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.0" />
+    <ProjectReference Include="..\Marcato.PetriNet\Marcato.PetriNet.csproj" />
+  </ItemGroup>
+
+</Project>

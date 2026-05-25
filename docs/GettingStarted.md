@@ -1,8 +1,8 @@
-# Getting Started with VibeWorkflow
+# Getting Started with Marcato
 
 ## Overview
 
-VibeWorkflow is a .NET workflow engine built on Petri net theory (specifically WF-nets as defined by van der Aalst). It provides a high-level activity-based API for defining and executing workflows with support for sequential, parallel, conditional, and looping execution patterns.
+Marcato is a .NET workflow engine built on Petri net theory (specifically WF-nets as defined by van der Aalst). It provides a high-level activity-based API for defining and executing workflows with support for sequential, parallel, conditional, and looping execution patterns.
 
 ## Core Concepts
 
@@ -319,4 +319,4 @@ if (instance.Status == WorkflowInstanceStatus.Failed)
 
 - See [examples/ParallelRestApiWorkflow.cs](examples/ParallelRestApiWorkflow.cs) for a complete example
 - Check [SEMANTICS.md](../SEMANTICS.md) for theoretical foundations
-- Review test cases in `tests/VibeWorkflow.WorkflowNet.Tests/` for more patterns
+- Review test cases in `tests/Marcato.WorkflowNet.Tests/` for more patterns

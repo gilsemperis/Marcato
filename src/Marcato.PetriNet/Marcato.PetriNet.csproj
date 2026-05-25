@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>Marcato.PetriNet</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Gil Kirkpatrick</Authors>
+    <Description>Petri net engine with colored tokens, WF-net validation, and AND/XOR routing primitives. Foundation layer for Marcato.</Description>
+    <PackageTags>petri-net workflow wf-net</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/gilsemperis/Marcato</RepositoryUrl>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+</Project>

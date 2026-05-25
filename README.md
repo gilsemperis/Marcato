@@ -26,8 +26,8 @@ Activities are stateless. All per-execution data arrives as parameters, so a sin
 can be shared across concurrent workflow runs.
 
 ```csharp
-using VibeWorkflow.WorkflowNet;
-using VibeWorkflow.PetriNet;
+using Marcato.WorkflowNet;
+using Marcato.PetriNet;
 
 public class ValidateOrderActivity : Activity
 {
@@ -221,7 +221,7 @@ transition on resume.
 
 ## Failure Handling
 
-VibeWorkflow separates failure handling into two orthogonal concerns:
+Marcato separates failure handling into two orthogonal concerns:
 
 | Concern | Direction | Mechanism |
 | --- | --- | --- |
@@ -330,14 +330,14 @@ cancellation region is correct-by-construction.
 ## Project Structure
 
 ```text
-VibeWorkflow/
+Marcato/
 ├── src/
-│   ├── VibeWorkflow.PetriNet/           # Core Petri net engine (implementation detail)
+│   ├── Marcato.PetriNet/           # Core Petri net engine (implementation detail)
 │   │   ├── Marking.cs                   # All per-instance mutable state (token distribution)
 │   │   ├── Arc.cs                       # NormalArc, ResetArc, ReadArc, InhibitorArc
 │   │   ├── PetriNet.cs                  # Net definition and structural checks
 │   │   └── Transition.cs               # Enabling and firing logic
-│   └── VibeWorkflow.WorkflowNet/        # Workflow abstractions (public API)
+│   └── Marcato.WorkflowNet/        # Workflow abstractions (public API)
 │       ├── Activity.cs                  # Activity base class (Execute + Compensate)
 │       ├── ActivityWorkflowBuilder.cs   # Fluent workflow definition API
 │       ├── WorkflowEngine.cs            # Execution engine; event sourcing; recovery
@@ -349,8 +349,8 @@ VibeWorkflow/
 │       ├── Snapshots.cs                 # ISnapshotStore, ISnapshotPolicy, WorkflowSnapshot
 │       └── IWorkflowEventStore.cs       # IWorkflowEventStore + built-in implementations
 ├── tests/
-│   ├── VibeWorkflow.PetriNet.Tests/     # 57 tests (Petri net internals)
-│   └── VibeWorkflow.WorkflowNet.Tests/  # 84 tests (Workflow API)
+│   ├── Marcato.PetriNet.Tests/     # 57 tests (Petri net internals)
+│   └── Marcato.WorkflowNet.Tests/  # 84 tests (Workflow API)
 │       ├── WorkflowEngineTests.cs       # Execution and restart scenarios
 │       ├── CompensationTests.cs         # Activity.Compensate + total-abort paths
 │       ├── RecoveryPointTests.cs        # RecoveryPoint scopes and RecoveryPolicy
@@ -398,7 +398,7 @@ dotnet test
 
 ## Theoretical Foundation
 
-VibeWorkflow implements **Workflow-nets (WF-nets)** as defined by W.M.P. van der Aalst:
+Marcato implements **Workflow-nets (WF-nets)** as defined by W.M.P. van der Aalst:
 
 - "Modelling and analysing workflow using a Petri-net based approach" (1994)
 - "The Application of Petri Nets to Workflow Management" (1998)

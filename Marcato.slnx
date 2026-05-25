@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Marcato.PetriNet/Marcato.PetriNet.csproj" />
+    <Project Path="src/Marcato.WorkflowNet/Marcato.WorkflowNet.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Marcato.PetriNet.Tests/Marcato.PetriNet.Tests.csproj" />
+    <Project Path="tests/Marcato.WorkflowNet.Tests/Marcato.WorkflowNet.Tests.csproj" />
+  </Folder>
+</Solution>

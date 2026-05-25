@@ -5,7 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using PaymentRiskAssessment;
-using VibeWorkflow.WorkflowNet;
+using Marcato.WorkflowNet;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
@@ -130,19 +130,19 @@ static WorkflowNet BuildWorkflow(RiskLevel level, int mfaApproveOn)
 }
 
 static string BuildOutcomeLine(
-    VibeWorkflow.WorkflowNet.WorkflowInstance instance,
+    Marcato.WorkflowNet.WorkflowInstance instance,
     InMemoryWorkflowEventStore eventStore,
     string instanceId)
 {
     // An unhandled activity exception now ends in Compensated / CompensationFailed (the engine
     // rolls the workflow back), while Failed still covers deadlock. Treat all three as failures.
-    if (instance.Status is VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.Failed
-        or VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.Compensated
-        or VibeWorkflow.WorkflowNet.WorkflowInstanceStatus.CompensationFailed)
+    if (instance.Status is Marcato.WorkflowNet.WorkflowInstanceStatus.Failed
+        or Marcato.WorkflowNet.WorkflowInstanceStatus.Compensated
+        or Marcato.WorkflowNet.WorkflowInstanceStatus.CompensationFailed)
         return $"Result: FAILED ({instance.Status}) — {instance.Error?.Message}";
 
     var events = eventStore.LoadAsync(instanceId).GetAwaiter().GetResult();
-    var transitions = events.OfType<VibeWorkflow.WorkflowNet.TransitionCompletedEvent>().ToList();
+    var transitions = events.OfType<Marcato.WorkflowNet.TransitionCompletedEvent>().ToList();
 
     var finalOutput = transitions
         .LastOrDefault(e => e.OutputData.ContainsKey("transactionStatus"))?.OutputData;
@@ -163,14 +163,14 @@ static string BuildOutcomeLine(
 static int CountSteps(InMemoryWorkflowEventStore store, string instanceId)
 {
     var events = store.LoadAsync(instanceId).GetAwaiter().GetResult();
-    return events.OfType<VibeWorkflow.WorkflowNet.TransitionCompletedEvent>().Count();
+    return events.OfType<Marcato.WorkflowNet.TransitionCompletedEvent>().Count();
 }
 
 static void PrintBanner()
 {
     Console.WriteLine();
     Console.WriteLine("╔══════════════════════════════════════════════════════════════════╗");
-    Console.WriteLine("║         Payment Risk Assessment — VibeWorkflow Demo              ║");
+    Console.WriteLine("║         Payment Risk Assessment — Marcato Demo              ║");
     Console.WriteLine("╠══════════════════════════════════════════════════════════════════╣");
     Console.WriteLine("║  A single workflow definition handles four distinct risk paths:  ║");
     Console.WriteLine("║    • parallel 4-way fan-out (fraud / behavioral / device / geo) ║");
@@ -198,7 +198,7 @@ static void PrintStateMachineComparison()
     Console.WriteLine("│  State machine estimate: ~50 states, ~90 explicit transitions.      │");
     Console.WriteLine("│  Every new risk signal doubles the join-wait state count.           │");
     Console.WriteLine("│                                                                      │");
-    Console.WriteLine("│  VibeWorkflow definition: PaymentRiskWorkflow.cs — 68 lines,       │");
+    Console.WriteLine("│  Marcato definition: PaymentRiskWorkflow.cs — 68 lines,       │");
     Console.WriteLine("│  0 explicit intermediate states, 0 \"which services responded\"      │");
     Console.WriteLine("│  tracking variables.                                                │");
     Console.WriteLine("│                                                                      │");

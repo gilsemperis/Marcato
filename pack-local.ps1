@@ -2,7 +2,7 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-    Packs VibeWorkflow libraries to a local NuGet feed and runs package-based smoke tests.
+    Packs Marcato libraries to a local NuGet feed and runs package-based smoke tests.
 .DESCRIPTION
     1. Runs the standard test suite (project references)
     2. Packs both libraries to ./nuget-local
@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 
 $Root      = $PSScriptRoot
 $LocalFeed = Join-Path $Root "nuget-local"
-$SmokeProj = Join-Path $Root "tests/VibeWorkflow.PackageSmoke/VibeWorkflow.PackageSmoke.csproj"
+$SmokeProj = Join-Path $Root "tests/Marcato.PackageSmoke/Marcato.PackageSmoke.csproj"
 
 function Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
 function Ok($msg)   { Write-Host "    $msg" -ForegroundColor Green }
@@ -35,23 +35,23 @@ Step "Packing libraries to local feed: $LocalFeed"
 if (Test-Path $LocalFeed) { Remove-Item -Recurse -Force $LocalFeed }
 New-Item -ItemType Directory -Path $LocalFeed | Out-Null
 
-dotnet pack "$Root/src/VibeWorkflow.PetriNet" --configuration Release --output $LocalFeed
-if ($LASTEXITCODE -ne 0) { Write-Error "Pack failed for VibeWorkflow.PetriNet"; exit 1 }
+dotnet pack "$Root/src/Marcato.PetriNet" --configuration Release --output $LocalFeed
+if ($LASTEXITCODE -ne 0) { Write-Error "Pack failed for Marcato.PetriNet"; exit 1 }
 
-dotnet pack "$Root/src/VibeWorkflow.WorkflowNet" --configuration Release --output $LocalFeed
-if ($LASTEXITCODE -ne 0) { Write-Error "Pack failed for VibeWorkflow.WorkflowNet"; exit 1 }
+dotnet pack "$Root/src/Marcato.WorkflowNet" --configuration Release --output $LocalFeed
+if ($LASTEXITCODE -ne 0) { Write-Error "Pack failed for Marcato.WorkflowNet"; exit 1 }
 
 $packages = Get-ChildItem $LocalFeed -Filter "*.nupkg" | Select-Object -ExpandProperty Name
 Ok "Packages created:"
 $packages | ForEach-Object { Ok "  $_" }
 
 # ── 3. Clear cached versions so restore picks up the fresh local packages ───
-Step "Clearing NuGet global cache for VibeWorkflow.*"
+Step "Clearing NuGet global cache for Marcato.*"
 $cacheRoot = dotnet nuget locals global-packages --list |
     Select-String 'global-packages: (.+)' |
     ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }
 
-@("vibeworkflow.petri*", "vibeworkflow.workflow*") | ForEach-Object {
+@("Marcato.petri*", "Marcato.workflow*") | ForEach-Object {
     $path = Join-Path $cacheRoot $_
     if (Test-Path $path) { Remove-Item -Recurse -Force $path }
 }

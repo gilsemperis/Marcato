@@ -1,4 +1,4 @@
-# Payment Risk Assessment — VibeWorkflow Sample
+# Payment Risk Assessment — Marcato Sample
 
 A payment authorization workflow that combines parallel multi-source risk scoring,
 conditional routing, an MFA retry loop, and parallel post-transaction housekeeping
@@ -114,7 +114,7 @@ of concurrent state explicitly:
 **State machine total: ~50 states, ~90 explicit transitions** before any
 business logic is encoded.
 
-**VibeWorkflow definition** ([PaymentRiskWorkflow.cs](PaymentRiskWorkflow.cs)):
+**Marcato definition** ([PaymentRiskWorkflow.cs](PaymentRiskWorkflow.cs)):
 68 lines, 0 explicit intermediate states, 0 "which services responded"
 tracking variables.
 

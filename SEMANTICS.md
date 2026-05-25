@@ -1,6 +1,6 @@
-# VibeWorkflow WF-net Semantics
+# Marcato WF-net Semantics
 
-This document cross-references the VibeWorkflow execution engine implementation with the formal definitions from van der Aalst's foundational papers on Petri nets and Workflow nets:
+This document cross-references the Marcato execution engine implementation with the formal definitions from van der Aalst's foundational papers on Petri nets and Workflow nets:
 - **Source 1:** "Modelling and analysing workflow using a Petri-net based approach" (van der Aalst, van Hee, Houben)
 - **Source 2:** "The Application of Petri Nets to Workflow Management" (van der Aalst)
 
@@ -47,15 +47,15 @@ This document cross-references the VibeWorkflow execution engine implementation 
 > "In a colored Petri net each token has a value often referred to as 'color'. Transitions determine the values of the produced tokens on the basis of the values of the consumed tokens, i.e., a transition describes the relation between the values of the 'input tokens' and the values of the 'output tokens'. It is also possible to specify 'preconditions' which take the colors of tokens to be consumed into account."
 
 **Interpretation:**
-- Tokens carry arbitrary data (TokenData in VibeWorkflow)
+- Tokens carry arbitrary data (TokenData in Marcato)
 - Transitions map input token values to output token values
 - Preconditions (guards) determine transition firing eligibility based on token values
 
-## VibeWorkflow Implementation Mapping
+## Marcato Implementation Mapping
 
 ### Arc Types and Token Consumption
 
-The VibeWorkflow engine implements multiple arc semantics beyond basic Petri nets:
+The Marcato engine implements multiple arc semantics beyond basic Petri nets:
 
 **Standard (Normal) Arc:** Corresponds to van der Aalst definition - consumes one token per firing
 
@@ -100,7 +100,7 @@ if (arc is InhibitorArc)
 
 **Van der Aalst Definition:** "A transition is enabled if each input place contains at least one token."
 
-**VibeWorkflow Implementation:** `WorkflowEngine.ExecuteTransition()`
+**Marcato Implementation:** `WorkflowEngine.ExecuteTransition()`
 
 The engine collects input token slots (one per incoming arc) and validates enabling:
 
@@ -130,7 +130,7 @@ foreach (var arc in workflow.Transitions
 
 **Van der Aalst Definition:** "Produces one token in each output place."
 
-**VibeWorkflow Implementation:** Creates new token per output arc weight
+**Marcato Implementation:** Creates new token per output arc weight
 
 ```csharp
 // Step 4: Evaluate transition guard
@@ -161,7 +161,7 @@ foreach (var outputArc in transition.OutputArcs)
 
 **Van der Aalst Reference:** "Preconditions" in colored Petri nets check token values during transition firing
 
-**VibeWorkflow Implementation:** Two-level guard evaluation
+**Marcato Implementation:** Two-level guard evaluation
 
 ```csharp
 // Transition-level guard: global condition on all inputs
@@ -178,7 +178,7 @@ bool arcEnabled = outputArc.Evaluate(outputData);
 
 ### Activity Context Injection (Extensions)
 
-**VibeWorkflow Addition:** Not in van der Aalst papers, but aligns with modern WF-nets
+**Marcato Addition:** Not in van der Aalst papers, but aligns with modern WF-nets
 
 The engine injects `IActivityContext` into activities during execution, providing:
 - Workflow variables (colored token data)
@@ -192,7 +192,7 @@ This maps to colored token data while providing additional runtime context beyon
 
 **Van der Aalst Section 4.2:** "AND-split, AND-join, OR-split and OR-join are building blocks for sequential, conditional, parallel, and iterative routing."
 
-**VibeWorkflow Implementation:** Routing activities with Petri net semantics
+**Marcato Implementation:** Routing activities with Petri net semantics
 
 - **AndSplitActivity:** Places one token in each outgoing arc's destination (token duplication)
   - **Theory:** Creates multiple parallel threads of execution
@@ -214,11 +214,11 @@ This maps to colored token data while providing additional runtime context beyon
   - **Theory:** Terminates case processing
   - **Implementation:** Token placed in sink place; instance marked complete
 
-## WF-net Structure in VibeWorkflow
+## WF-net Structure in Marcato
 
 ### Components Mapping
 
-| Petri Net Element | VibeWorkflow Class | Purpose |
+| Petri Net Element | Marcato Class | Purpose |
 |---|---|---|
 | Place | `Place` | Condition/state holder; contains tokens |
 | Transition | `Transition` | Task/activity container; determines firing rules |
@@ -241,7 +241,7 @@ This maps to colored token data while providing additional runtime context beyon
 
 ### Soundness Verification (Future Work)
 
-The engine currently executes workflows correctly per basic Petri net semantics. VibeWorkflow can be extended with a soundness verification engine:
+The engine currently executes workflows correctly per basic Petri net semantics. Marcato can be extended with a soundness verification engine:
 
 #### Definition 7 Requirements
 

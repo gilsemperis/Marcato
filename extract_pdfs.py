@@ -2,8 +2,8 @@ import pdfplumber
 import os
 
 pdf_files = [
-    r"D:\VibeWorkflow\docs\The_Application_of_Petri_Nets_to_Workflow_Manageme.pdf",
-    r"D:\VibeWorkflow\docs\Modelling_and_analysing_workflow_using_a_Petri-net.pdf"
+    r"D:\Marcato\docs\The_Application_of_Petri_Nets_to_Workflow_Manageme.pdf",
+    r"D:\Marcato\docs\Modelling_and_analysing_workflow_using_a_Petri-net.pdf"
 ]
 
 for pdf_path in pdf_files:
