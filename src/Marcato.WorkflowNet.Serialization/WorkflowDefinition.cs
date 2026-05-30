@@ -23,7 +23,7 @@ public sealed class WorkflowDefinition
 
 /// <summary>
 /// One node in a step sequence. The node kind is identified by which discriminator key is set —
-/// exactly one of <see cref="Activity"/> or <see cref="Decision"/> in this slice. (Fork / Repeat /
+/// exactly one of <see cref="Activity"/>, <see cref="Decision"/>, or <see cref="Repeat"/>. (Fork /
 /// Recover / Receive / SubWorkflow will add their own discriminators later.)
 /// </summary>
 public sealed class StepDefinition
@@ -35,6 +35,9 @@ public sealed class StepDefinition
 
     /// <summary>Decision (XOR) node name.</summary>
     public string? Decision { get; set; }
+
+    /// <summary>Repeat (while-loop) id. Body runs while <see cref="While"/> evaluates true.</summary>
+    public string? Repeat { get; set; }
 
     // --- common --------------------------------------------------------------------------------
 
@@ -52,6 +55,18 @@ public sealed class StepDefinition
     /// <summary>Static per-step config, surfaced via <see cref="IActivityContext.Config"/>.</summary>
     public Dictionary<string, object> With { get; set; } = new();
 
+    /// <summary>manual kind: the role required to complete the step. Defaults to <c>user</c>.</summary>
+    public string? Role { get; set; }
+
+    /// <summary>message/timed-wait kinds: the message type the wait is delivered under.</summary>
+    public string? MessageType { get; set; }
+
+    /// <summary>message kind: the token-data field holding this instance's correlation value.</summary>
+    public string? CorrelationKey { get; set; }
+
+    /// <summary>timed kind: the delay before the transition fires, e.g. <c>30s</c>, <c>15m</c>, <c>24h</c>.</summary>
+    public string? Delay { get; set; }
+
     // --- decision fields -----------------------------------------------------------------------
 
     /// <summary>Conditional branches, evaluated in order (guards may overlap; first-match wins).</summary>
@@ -59,6 +74,14 @@ public sealed class StepDefinition
 
     /// <summary>Fallback branch taken when no <see cref="BranchDefinition.When"/> matches.</summary>
     public ElseDefinition? Else { get; set; }
+
+    // --- repeat fields -------------------------------------------------------------------------
+
+    /// <summary>Repeat loop guard: the body runs while this evaluates true. See <see cref="GuardCompiler"/>.</summary>
+    public string? While { get; set; }
+
+    /// <summary>Repeat loop body: the step sequence executed on each iteration.</summary>
+    public List<StepDefinition> Do { get; set; } = new();
 }
 
 /// <summary>A guarded decision branch: run <see cref="Do"/> when <see cref="When"/> evaluates true.</summary>

@@ -29,7 +29,8 @@ public sealed class GuardCompiler
     public Func<IDictionary<string, object>, bool> Compile(string? expression)
     {
         if (string.IsNullOrWhiteSpace(expression))
-            throw new WorkflowDefinitionException("A decision branch requires a non-empty 'when' guard expression.");
+            throw new WorkflowDefinitionException(
+                "A non-empty guard expression is required (the 'when' of a decision branch or the 'while' of a repeat loop).");
 
         return _cache.GetOrAdd(expression, Build);
     }

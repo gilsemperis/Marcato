@@ -14,8 +14,8 @@ namespace Marcato.WorkflowNet.Serialization;
 /// rather than reconstructing the expanded Petri net. The builder owns all the synthetic
 /// place/transition wiring, so the file stays small and the net stays correct-by-construction.
 ///
-/// This is the activity + decision slice. Fork / Repeat / Recover / Receive / SubWorkflow plug in
-/// at the same dispatch points (<see cref="EmitInto"/>).
+/// Covers activities (automatic/manual/message/timed), decisions, and repeat loops. Fork /
+/// Recover / Receive / SubWorkflow plug in at the same dispatch point (<see cref="EmitStep"/>).
 /// </summary>
 public sealed class WorkflowDefinitionLoader
 {
@@ -66,8 +66,9 @@ public sealed class WorkflowDefinitionLoader
         if (def.Steps.Count == 0)
             throw new WorkflowDefinitionException($"Workflow '{def.Name}' has no steps.");
 
+        var rootSink = new RootSink(builder);
         foreach (var step in def.Steps)
-            EmitTop(builder, step, ctx);
+            EmitStep(rootSink, step, ctx);
 
         var net = builder.Build();
 
@@ -79,34 +80,59 @@ public sealed class WorkflowDefinitionLoader
         return net;
     }
 
-    // Top-level steps build against the root ActivityWorkflowBuilder.
-    private void EmitTop(ActivityWorkflowBuilder b, StepDefinition step, BuildContext ctx)
+    // Top-level steps build against the root ActivityWorkflowBuilder; nested steps (decision
+    // branch bodies, repeat bodies) build against a BranchBuilder. Both expose the same construct
+    // methods, so a small IStepSink abstraction lets one EmitStep handle every context — this is
+    // where Fork / Receive / Recover / SubWorkflow recursion hangs as they are added.
+    private void EmitStep(IStepSink sink, StepDefinition step, BuildContext ctx)
     {
-        switch (Kind(step))
+        switch (Classify(step))
         {
             case StepKind.Activity:
-                b.Activity(BuildActivityStep(step, ctx));
+                EmitActivity(sink, step, ctx);
                 break;
             case StepKind.Decision:
                 ctx.ClaimName(step.Decision!, "decision");
-                b.Decision(step.Decision!, d => EmitDecision(d, step, ctx));
+                sink.Decision(step.Decision!, d => EmitDecision(d, step, ctx));
+                break;
+            case StepKind.Repeat:
+                ctx.ClaimName(step.Repeat!, "repeat");
+                sink.Repeat(step.Repeat!, r => EmitRepeat(r, step, ctx));
                 break;
         }
     }
 
-    // Nested steps (decision branch bodies) build against a BranchBuilder. Same dispatch as the
-    // top level — this is where Fork/Repeat/etc. recursion will hang once added.
-    private void EmitInto(BranchBuilder b, StepDefinition step, BuildContext ctx)
+    private void EmitActivity(IStepSink sink, StepDefinition step, BuildContext ctx)
     {
-        switch (Kind(step))
+        if (string.IsNullOrWhiteSpace(step.Name))
+            throw new WorkflowDefinitionException(
+                $"Activity step '{step.Activity}' is missing a required unique 'name'.");
+
+        ctx.ClaimName(step.Name, "activity");
+
+        var activity = _registry.Create(step.Activity!);
+        activity.Id = step.Name;                 // drives the deterministic transition id
+        ctx.Configs.Add((step.Name, step.With));
+
+        switch ((step.Kind ?? "automatic").ToLowerInvariant())
         {
-            case StepKind.Activity:
-                b.Activity(BuildActivityStep(step, ctx));
+            case "automatic":
+                sink.Activity(activity);
                 break;
-            case StepKind.Decision:
-                ctx.ClaimName(step.Decision!, "decision");
-                b.Decision(step.Decision!, d => EmitDecision(d, step, ctx));
+            case "manual":
+                sink.ManualActivity(activity, string.IsNullOrWhiteSpace(step.Role) ? "user" : step.Role!);
                 break;
+            case "message":
+                sink.MessageActivity(activity,
+                    Require(step.MessageType, step.Name, "messageType"),
+                    Require(step.CorrelationKey, step.Name, "correlationKey"));
+                break;
+            case "timed":
+                sink.TimedActivity(activity, DurationParser.Parse(step.Delay, $"Step '{step.Name}' delay"));
+                break;
+            default:
+                throw new WorkflowDefinitionException(
+                    $"Step '{step.Name}': unknown kind '{step.Kind}'. Expected automatic, manual, message, or timed.");
         }
     }
 
@@ -122,7 +148,7 @@ public sealed class WorkflowDefinitionLoader
             d.Then(guard, bb =>
             {
                 foreach (var child in branch.Do)
-                    EmitInto(bb, child, ctx);
+                    EmitStep(new BranchSink(bb), child, ctx);
             });
         }
 
@@ -130,45 +156,83 @@ public sealed class WorkflowDefinitionLoader
             d.Else(bb =>
             {
                 foreach (var child in step.Else.Do)
-                    EmitInto(bb, child, ctx);
+                    EmitStep(new BranchSink(bb), child, ctx);
             });
     }
 
-    private Activity BuildActivityStep(StepDefinition step, BuildContext ctx)
+    private void EmitRepeat(RepeatBuilder r, StepDefinition step, BuildContext ctx)
     {
-        if (string.IsNullOrWhiteSpace(step.Name))
+        if (step.Do.Count == 0)
             throw new WorkflowDefinitionException(
-                $"Activity step '{step.Activity}' is missing a required unique 'name'.");
+                $"Repeat '{step.Repeat}' must declare a non-empty 'do' body.");
 
-        ctx.ClaimName(step.Name, "activity");
-
-        var kind = (step.Kind ?? "automatic").ToLowerInvariant();
-        if (kind != "automatic")
-            throw new WorkflowDefinitionException(
-                $"Step '{step.Name}': kind '{step.Kind}' is not supported in this slice (automatic activities + decisions only).");
-
-        var activity = _registry.Create(step.Activity!);
-        activity.Id = step.Name;                 // drives the deterministic transition id
-        ctx.Configs.Add((step.Name, step.With));
-        return activity;
+        var guard = _guards.Compile(step.While);
+        r.While(guard, bb =>
+        {
+            foreach (var child in step.Do)
+                EmitStep(new BranchSink(bb), child, ctx);
+        });
     }
 
-    private static StepKind Kind(StepDefinition step)
-    {
-        var hasActivity = !string.IsNullOrWhiteSpace(step.Activity);
-        var hasDecision = !string.IsNullOrWhiteSpace(step.Decision);
+    private static string Require(string? value, string stepName, string field)
+        => string.IsNullOrWhiteSpace(value)
+            ? throw new WorkflowDefinitionException($"Step '{stepName}': '{field}' is required for a message-kind activity.")
+            : value;
 
-        if (hasActivity && hasDecision)
+    private static StepKind Classify(StepDefinition step)
+    {
+        var keys = 0;
+        if (!string.IsNullOrWhiteSpace(step.Activity)) keys++;
+        if (!string.IsNullOrWhiteSpace(step.Decision)) keys++;
+        if (!string.IsNullOrWhiteSpace(step.Repeat)) keys++;
+
+        if (keys > 1)
             throw new WorkflowDefinitionException(
-                $"Step '{step.Name ?? step.Decision}' sets both 'activity' and 'decision'; a step has exactly one type.");
-        if (hasActivity) return StepKind.Activity;
-        if (hasDecision) return StepKind.Decision;
+                $"Step '{step.Name ?? step.Decision ?? step.Repeat}' sets more than one of " +
+                "'activity'/'decision'/'repeat'; a step has exactly one type.");
+
+        if (!string.IsNullOrWhiteSpace(step.Activity)) return StepKind.Activity;
+        if (!string.IsNullOrWhiteSpace(step.Decision)) return StepKind.Decision;
+        if (!string.IsNullOrWhiteSpace(step.Repeat)) return StepKind.Repeat;
 
         throw new WorkflowDefinitionException(
-            "Step has no recognized type key. Expected one of: 'activity', 'decision'.");
+            "Step has no recognized type key. Expected one of: 'activity', 'decision', 'repeat'.");
     }
 
-    private enum StepKind { Activity, Decision }
+    private enum StepKind { Activity, Decision, Repeat }
+
+    // ── Step sinks ───────────────────────────────────────────────────────────────────────────
+    // ActivityWorkflowBuilder (top level) and BranchBuilder (nested bodies) expose the same
+    // construct methods but share no base type; these thin adapters let EmitStep target either.
+    private interface IStepSink
+    {
+        void Activity(Activity activity);
+        void ManualActivity(Activity activity, string role);
+        void MessageActivity(Activity activity, string messageType, string correlationKey);
+        void TimedActivity(Activity activity, TimeSpan delay);
+        void Decision(string id, Action<DecisionBuilder> configure);
+        void Repeat(string id, Action<RepeatBuilder> configure);
+    }
+
+    private sealed class RootSink(ActivityWorkflowBuilder b) : IStepSink
+    {
+        public void Activity(Activity a) => b.Activity(a);
+        public void ManualActivity(Activity a, string role) => b.ManualActivity(a, role);
+        public void MessageActivity(Activity a, string t, string k) => b.MessageActivity(a, t, k);
+        public void TimedActivity(Activity a, TimeSpan delay) => b.TimedActivity(a, delay);
+        public void Decision(string id, Action<DecisionBuilder> c) => b.Decision(id, c);
+        public void Repeat(string id, Action<RepeatBuilder> c) => b.Repeat(id, c);
+    }
+
+    private sealed class BranchSink(BranchBuilder b) : IStepSink
+    {
+        public void Activity(Activity a) => b.Activity(a);
+        public void ManualActivity(Activity a, string role) => b.ManualActivity(a, role);
+        public void MessageActivity(Activity a, string t, string k) => b.MessageActivity(a, t, k);
+        public void TimedActivity(Activity a, TimeSpan delay) => b.TimedActivity(a, delay);
+        public void Decision(string id, Action<DecisionBuilder> c) => b.Decision(id, c);
+        public void Repeat(string id, Action<RepeatBuilder> c) => b.Repeat(id, c);
+    }
 
     // Accumulates cross-step state during a build: the global unique-name set (#1) and the
     // per-step config to register on the net after it is built.
