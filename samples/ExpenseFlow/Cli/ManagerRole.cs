@@ -11,8 +11,14 @@ namespace ExpenseFlow.Cli;
 
 /// <summary>
 /// Manager role: subscribes to <c>expense.manager-review-needed</c>, prompts for each submission,
-/// publishes the decision (or skips, leaving the message for redelivery). Each invocation joins
-/// a stable consumer group so multiple manager terminals load-balance across pending reviews.
+/// publishes the decision (or skips, leaving the message for redelivery).
+///
+/// Single active manager at a time. All invocations join the stable consumer group
+/// <c>expenseflow-cli-manager-pool</c>, but the topic is auto-created with a single partition, so
+/// exactly one terminal is ever assigned it and the others stand by. If the active manager exits,
+/// the partition is reassigned to a standby, which then picks up where the group's committed offset
+/// left off. (To make multiple managers process reviews concurrently, the topic would need more
+/// partitions — out of scope for this demo.)
 /// </summary>
 public static class ManagerRole
 {
@@ -31,7 +37,7 @@ public static class ManagerRole
         {
             BootstrapServers = kafkaBootstrap,
             ClientId = "expenseflow-cli-manager",
-            GroupId = "expenseflow-cli-manager-pool",   // shared so multiple managers share work
+            GroupId = "expenseflow-cli-manager-pool",   // stable group: one active manager, rest stand by
             EnableAutoCommit = false,
             AutoOffsetReset = AutoOffsetReset.Earliest
         };
@@ -42,11 +48,24 @@ public static class ManagerRole
         Console.WriteLine("Press Ctrl-C to exit");
         Console.WriteLine();
 
+        var warnedMissingTopic = false;
         while (!ct.IsCancellationRequested)
         {
             ConsumeResult<string, string>? result;
             try { result = consumer.Consume(ct); }
             catch (OperationCanceledException) { break; }
+            catch (ConsumeException ex) when (ex.Error.Code == ErrorCode.UnknownTopicOrPart)
+            {
+                // The host creates the review topic lazily, on the first over-threshold submission.
+                // Until then it doesn't exist — wait and retry rather than crashing the role.
+                if (!warnedMissingTopic)
+                {
+                    Console.WriteLine($"(no reviews yet — waiting for '{Messages.Topics.ManagerReviewNeeded}' to appear)");
+                    warnedMissingTopic = true;
+                }
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                continue;
+            }
             if (result?.Message == null) continue;
 
             var payload = JsonSerializer.Deserialize<Dictionary<string, object>>(

@@ -61,7 +61,12 @@ public static class EmployeeRole
             ClientId = $"expenseflow-cli-employee-{employeeId}",
             GroupId = $"expenseflow-cli-employee-{Guid.NewGuid():N}",
             EnableAutoCommit = false,
-            AutoOffsetReset = AutoOffsetReset.Latest   // only events from now onward
+            // Earliest, not Latest: expense.completed is created lazily when the host publishes the
+            // first outcome, and the outcome for THIS instance can land at offset 0 before this
+            // brand-new group is assigned the partition. With Latest the consumer resets to the
+            // high-water mark and skips offset 0 — so the employee would wait forever. We filter by
+            // instance id below, so replaying earlier outcomes is harmless.
+            AutoOffsetReset = AutoOffsetReset.Earliest
         };
         using var consumer = new ConsumerBuilder<string, string>(consumerConfig).Build();
         consumer.Subscribe(Messages.Topics.Completed);
@@ -71,6 +76,13 @@ public static class EmployeeRole
             ConsumeResult<string, string>? result;
             try { result = consumer.Consume(ct); }
             catch (OperationCanceledException) { break; }
+            catch (ConsumeException ex) when (ex.Error.Code == ErrorCode.UnknownTopicOrPart)
+            {
+                // expense.completed is created lazily when the host publishes the first outcome.
+                // On a fresh stack it won't exist yet — wait and retry rather than crashing.
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                continue;
+            }
             if (result?.Message == null || result.Message.Key != instanceId) continue;
 
             var outcome = JsonSerializer.Deserialize<Dictionary<string, object>>(

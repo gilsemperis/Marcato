@@ -75,7 +75,13 @@ of events flowing through in real time.
 | **Manager reject** | Submit over $500, reject in manager (add a comment) — outcome is `rejected`, comment is included. |
 | **Timeout escalation** | Submit over $500, **wait 60 seconds** without responding in manager — `EscalateToVp` fires, outcome is `escalated`. |
 | **Process restart mid-flight** | Submit over $500, then `docker compose restart host`. Approve in manager *after* the host is back. The host loads the snapshot, resumes the instance, and the workflow completes normally — the queued Kafka message is delivered after restart. |
-| **Multiple submissions** | Run several `--role employee` invocations in parallel; manager queues them up. |
+| **Multiple submissions** | Run several `--role employee` invocations in parallel; one manager queues them up. |
+
+> **Run a single manager.** The review topic is auto-created with one partition, so only one
+> `--role manager` terminal is ever assigned it; extra manager terminals join the group but stand by
+> idle (they take over only if the active one exits). Approving a review for a workflow that has
+> already finished (e.g. it timed out and escalated while you deliberated) is a safe no-op — the host
+> logs `Resume no-op … no waiting instance` and the decision is ignored.
 
 ## Configuration knobs
 

@@ -12,6 +12,10 @@ COPY src/Marcato.WorkflowNet.Postgres/Marcato.WorkflowNet.Postgres.csproj       
 COPY samples/ExpenseFlow/Workflow/ExpenseFlow.Workflow.csproj                     samples/ExpenseFlow/Workflow/
 COPY samples/ExpenseFlow/Host/ExpenseFlow.Host.csproj                             samples/ExpenseFlow/Host/
 COPY NuGet.Config .
+# NuGet.Config declares a local-feed source; ExpenseFlow consumes nothing from it
+# (all deps are ProjectReferences + nuget.org), but NuGet aborts restore (NU1301)
+# if a configured source path is missing. An empty dir is a valid, unused feed.
+RUN mkdir -p nuget-local
 
 RUN dotnet restore samples/ExpenseFlow/Host/ExpenseFlow.Host.csproj
 

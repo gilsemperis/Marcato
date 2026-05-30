@@ -137,8 +137,12 @@ public sealed class KafkaInboxBridge : IHostedService
 
         var resumed = await _engine.Resume(workflow, sub.MessageType, correlationValue, payload, ct);
         if (resumed == null)
-            _logger.LogDebug(
-                "Resume no-op for ({MessageType}, {CorrelationValue}) — no waiting instance",
+            // A delivered message that matches no waiting instance: a duplicate/stale redelivery,
+            // or a reply that lost the race to a timeout that already completed the instance. The
+            // engine treats it as an idempotent no-op; log at Information so it's observable that
+            // the message was received and intentionally ignored, rather than silently dropped.
+            _logger.LogInformation(
+                "Resume no-op for ({MessageType}, {CorrelationValue}) — no waiting instance (stale/duplicate delivery or lost to timeout)",
                 sub.MessageType, correlationValue);
     }
 
