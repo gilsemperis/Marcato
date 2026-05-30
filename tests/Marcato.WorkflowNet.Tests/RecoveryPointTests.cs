@@ -71,10 +71,10 @@ file class BoomActivity : Activity
 
 public class RecoveryPointTests
 {
-    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventLog Store) CreateEngine()
     {
-        var store = new InMemoryWorkflowEventStore();
-        return (new WorkflowEngine(eventStore: store), store);
+        var store = new InMemoryWorkflowEventLog();
+        return (new WorkflowEngine(eventLog: store), store);
     }
 
     // ─── RestoreMarking (internal repair) ────────────────────────────────────
@@ -128,7 +128,7 @@ public class RecoveryPointTests
 
         done.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("clean-1");
+        var events = await store.ReadInstanceAsync("clean-1");
         events.OfType<RecoveryPointEnteredEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
         events.OfType<RecoveryPointExitedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
         // Entry must be bracketed before exit.
@@ -158,7 +158,7 @@ public class RecoveryPointTests
         done.Status.Should().Be(WorkflowInstanceStatus.Completed);
         executed.Where(id => id == "flaky").Should().HaveCount(2);
 
-        var events = await store.LoadAsync("retry-1");
+        var events = await store.ReadInstanceAsync("retry-1");
         events.OfType<RecoveryPointRolledBackEvent>().Should().ContainSingle(e =>
             e.ScopeId == "scope" && e.RemainingRetries == 0);
         events.OfType<RecoveryPointExitedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
@@ -227,7 +227,7 @@ public class RecoveryPointTests
         // Staged, newest-first across scopes: in-scope B is undone before the earlier A.
         compensated.Should().Equal("B", "A");
 
-        var events = await store.LoadAsync("escalate-1");
+        var events = await store.ReadInstanceAsync("escalate-1");
         events.OfType<RecoveryPointEscalatedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
         events.OfType<RecoveryPointExitedEvent>().Should().BeEmpty(); // never exited cleanly
         // Each effect undone exactly once despite staged compensation.
@@ -262,7 +262,7 @@ public class RecoveryPointTests
         done.Status.Should().Be(WorkflowInstanceStatus.Completed);
         executed.Where(id => id == "flaky").Should().HaveCount(2);
 
-        var events = await store.LoadAsync("nested-1");
+        var events = await store.ReadInstanceAsync("nested-1");
         events.OfType<RecoveryPointEscalatedEvent>().Should().ContainSingle(e => e.ScopeId == "inner");
         events.OfType<RecoveryPointRolledBackEvent>().Should().ContainSingle(e => e.ScopeId == "outer");
     }
@@ -328,7 +328,7 @@ public class RecoveryPointTests
         done.Status.Should().Be(WorkflowInstanceStatus.Failed);
         executed.Where(id => id == "flaky").Should().HaveCount(1); // never resumed
 
-        var events = await store.LoadAsync("escalate-now-1");
+        var events = await store.ReadInstanceAsync("escalate-now-1");
         events.OfType<RecoveryPointRolledBackEvent>().Should().BeEmpty();
         events.OfType<RecoveryPointEscalatedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
     }
@@ -355,7 +355,7 @@ public class RecoveryPointTests
 
         done.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var rolledBack = (await store.LoadAsync("backoff-1")).OfType<RecoveryPointRolledBackEvent>().ToList();
+        var rolledBack = (await store.ReadInstanceAsync("backoff-1")).OfType<RecoveryPointRolledBackEvent>().ToList();
         rolledBack.Should().ContainSingle();
         rolledBack[0].AttemptNumber.Should().Be(1);
         rolledBack[0].BackoffMs.Should().Be(delayMs);
@@ -385,7 +385,7 @@ public class RecoveryPointTests
         done.Status.Should().Be(WorkflowInstanceStatus.Completed);
         executed.Where(id => id == "flaky").Should().HaveCount(3); // initial + 2 resumes
 
-        var rolledBack = (await store.LoadAsync("expo-1"))
+        var rolledBack = (await store.ReadInstanceAsync("expo-1"))
             .OfType<RecoveryPointRolledBackEvent>()
             .OrderBy(e => e.SequenceNumber)
             .ToList();
@@ -418,7 +418,7 @@ public class RecoveryPointTests
         done.Status.Should().Be(WorkflowInstanceStatus.Failed);
         executed.Where(id => id == "flaky").Should().HaveCount(1); // not retried
 
-        var events = await store.LoadAsync("permanent-1");
+        var events = await store.ReadInstanceAsync("permanent-1");
         events.OfType<RecoveryPointRolledBackEvent>().Should().BeEmpty();
         events.OfType<RecoveryPointEscalatedEvent>().Should().ContainSingle(e => e.ScopeId == "scope");
     }
@@ -468,7 +468,7 @@ public class RecoveryPointTests
         done.Status.Should().Be(WorkflowInstanceStatus.Failed);
         executed.Where(id => id == "flaky").Should().HaveCount(3); // initial + 2 resumes
 
-        var events = await store.LoadAsync("exhaust-1");
+        var events = await store.ReadInstanceAsync("exhaust-1");
         var rolledBack = events.OfType<RecoveryPointRolledBackEvent>().OrderBy(e => e.SequenceNumber).ToList();
         rolledBack.Should().HaveCount(2);
         rolledBack.Select(e => e.AttemptNumber).Should().Equal(1, 2);

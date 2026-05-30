@@ -27,7 +27,7 @@ var orderData = new Dictionary<string, object>
 // in-memory implementations connected to both the "original" and "restarted"
 // engine to simulate durable storage across process restarts.
 
-var eventStore    = new InMemoryWorkflowEventStore();
+var eventStore    = new InMemoryWorkflowEventLog();
 var snapshotStore = new InMemorySnapshotStore();
 
 PrintBanner(orderData);
@@ -45,7 +45,7 @@ Console.WriteLine("│");
 var logMessages1 = new List<string>();
 var engine1 = new WorkflowEngine(
     serviceProvider: new SampleServiceProvider(new SampleLoggerFactory(logMessages1)),
-    eventStore:      eventStore,
+    eventLog:      eventStore,
     snapshotStore:   snapshotStore);
 
 var workflowDef = new OrderFulfillmentWorkflow().Build();
@@ -62,7 +62,7 @@ foreach (var msg in logMessages1)
 var snapshot = engine1.CaptureSnapshot(instance1);
 await snapshotStore.SaveAsync(snapshot);
 
-var events1      = await eventStore.LoadAsync(InstanceId);
+var events1      = await eventStore.ReadInstanceAsync(InstanceId);
 var completedIds = events1.OfType<TransitionCompletedEvent>().Where(IsUserActivity).Select(e => e.ActivityId).ToList();
 
 Console.WriteLine("│");
@@ -94,7 +94,7 @@ Console.WriteLine("│");
 var logMessages2 = new List<string>();
 var engine2 = new WorkflowEngine(
     serviceProvider: new SampleServiceProvider(new SampleLoggerFactory(logMessages2)),
-    eventStore:      eventStore,
+    eventLog:      eventStore,
     snapshotStore:   snapshotStore);
 
 // Rebuild the workflow definition (same topology, fresh object — mirrors what a
@@ -109,7 +109,7 @@ foreach (var msg in logMessages2)
 
 Console.WriteLine("│");
 
-var events2   = await eventStore.LoadAsync(InstanceId);
+var events2   = await eventStore.ReadInstanceAsync(InstanceId);
 var allSteps  = events2.OfType<TransitionCompletedEvent>().Where(IsUserActivity).ToList();
 var afterSnap = allSteps.Skip(completedIds.Count).Select(e => e.ActivityId).ToList();
 

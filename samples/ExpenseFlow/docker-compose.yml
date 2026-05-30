@@ -1,0 +1,79 @@
+# ExpenseFlow demo stack — runs Postgres, Kafka (KRaft mode, no Zookeeper), Kafka-UI,
+# and the workflow host. The three CLI roles run *outside* compose, on the host,
+# talking to the exposed ports.
+#
+#   docker compose -f samples/ExpenseFlow/docker-compose.yml up --build
+#
+# Tear down:
+#   docker compose -f samples/ExpenseFlow/docker-compose.yml down -v
+#
+# Open the Kafka UI at http://localhost:8080 to watch topics during the demo.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: marcato
+      POSTGRES_USER: marcato
+      POSTGRES_PASSWORD: marcato
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marcato -d marcato"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kafka:
+    image: confluentinc/cp-kafka:7.7.1
+    environment:
+      # KRaft single-node setup — no Zookeeper service required.
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:29092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      # Host-side port for CLIs running outside compose. The advertised EXTERNAL listener
+      # tells producers/consumers on the host to come in on this port.
+      - "29092:29092"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: "expenseflow"
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "kafka:9092"
+    ports:
+      - "8080:8080"
+
+  host:
+    build:
+      # Repo root, so the Dockerfile can COPY src/ and samples/.
+      context: ../..
+      dockerfile: samples/ExpenseFlow/Host/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__Postgres: "Host=postgres;Database=marcato;Username=marcato;Password=marcato"
+      Kafka__BootstrapServers: "kafka:9092"
+      # Tight demo timeout so the manager-review-timeout branch is observable.
+      EXPENSEFLOW_MANAGER_TIMEOUT_SECONDS: "60"

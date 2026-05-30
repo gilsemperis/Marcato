@@ -1,0 +1,96 @@
+# ExpenseFlow — messaging-driven workflow demo
+
+A small expense-approval workflow that exercises every messaging primitive in Marcato:
+`Decision`, `ReceiveOrTimeout`, durable persistence via Postgres, Kafka-based fan-in/fan-out
+between roles, and a live audit feed via Postgres `LISTEN`/`NOTIFY`.
+
+The workflow:
+
+```
+[ValidateExpense]
+       │
+   amount > $500 ? ─── no ──▶ [AutoApprove] ─┐
+       │ yes                                 │
+       ▼                                     │
+[PublishManagerReviewRequest]                │
+       │                                     │
+   ReceiveOrTimeout (60s)                    │
+   ┌──────┴──────┐                           │
+ on reply      on timeout                    │
+   │              │                          │
+ manager         [EscalateToVp]              │
+ decision?         │                         │
+   ├ approve → [SendToFinance]               │
+   └ reject  → [RecordRejection]             │
+       │                                     │
+       └──────────────┬──────────────────────┘
+                      ▼
+              [PublishOutcome]
+                      │
+                     End
+```
+
+## Stack
+
+| Service | Image | Purpose |
+|---|---|---|
+| `postgres` | `postgres:16-alpine` | Event log + snapshots (+ LISTEN/NOTIFY for audit) |
+| `kafka` | `confluentinc/cp-kafka:7.7.1` (KRaft) | Messaging between workflow + role CLIs |
+| `kafka-ui` | `provectuslabs/kafka-ui` | Web UI at http://localhost:8080 to inspect topics |
+| `host` | built from `Host/Dockerfile` | Workflow engine + Kafka inbox bridge + deadline poller |
+
+The three role CLIs (`employee`, `manager`, `audit`) run **outside compose** in your terminal,
+connecting to the exposed Kafka and Postgres ports. That keeps the demo realistic — they're
+ordinary client processes that come and go independently of the long-lived host.
+
+## Quick start
+
+From the repo root:
+
+```bash
+# 1. Bring the stack up (Ctrl-C to stop; -v on down to wipe Postgres + Kafka volumes)
+docker compose -f samples/ExpenseFlow/docker-compose.yml up --build
+
+# 2. In a SECOND terminal: run the manager CLI (it will idle until something comes in)
+dotnet run --project samples/ExpenseFlow/Cli -- --role manager
+
+# 3. In a THIRD terminal: run the audit CLI (tails every workflow event via Postgres LISTEN/NOTIFY)
+dotnet run --project samples/ExpenseFlow/Cli -- --role audit
+
+# 4. In a FOURTH terminal: submit an expense above the $500 threshold so manager review fires
+dotnet run --project samples/ExpenseFlow/Cli -- --role employee \
+  --employee alice --amount 1247.00 --description "PDC travel"
+```
+
+The employee CLI will block waiting for the outcome. Approve or reject in the manager terminal,
+and the employee will print the result and exit. The audit terminal shows the whole lifecycle
+of events flowing through in real time.
+
+## Things to try
+
+| Demo | What to do |
+|---|---|
+| **Auto-approve** | Submit under $500 — no manager review, instance completes in milliseconds. |
+| **Manager approve** | Submit over $500, approve in manager — outcome is `approved`. |
+| **Manager reject** | Submit over $500, reject in manager (add a comment) — outcome is `rejected`, comment is included. |
+| **Timeout escalation** | Submit over $500, **wait 60 seconds** without responding in manager — `EscalateToVp` fires, outcome is `escalated`. |
+| **Process restart mid-flight** | Submit over $500, then `docker compose restart host`. Approve in manager *after* the host is back. The host loads the snapshot, resumes the instance, and the workflow completes normally — the queued Kafka message is delivered after restart. |
+| **Multiple submissions** | Run several `--role employee` invocations in parallel; manager queues them up. |
+
+## Configuration knobs
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `EXPENSEFLOW_MANAGER_TIMEOUT_SECONDS` | `60` | Set higher for "real" 48-hour timeout, lower (5–10) for faster timeout demos. Resolved once at host startup. |
+| `ConnectionStrings__Postgres` | compose-internal | Override if pointing at an external Postgres. |
+| `Kafka__BootstrapServers` | `kafka:9092` (compose-internal) | Override for an external Kafka. |
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:29092` (CLI default) | CLI talks to compose's external listener; override if compose isn't running. |
+| `POSTGRES_CONNECTION_STRING` | `localhost / marcato / marcato` (CLI default) | Audit CLI's Postgres connection. |
+
+## What this demonstrates about Marcato
+
+1. **Durable persistence.** Every lifecycle event lands in Postgres (`workflow_events`) and snapshots in `workflow_snapshots`. Kill the host mid-flight, restart, and instances resume from snapshot — Kafka messages queue while the host is down and deliver on reconnect.
+2. **Message-wait suspension.** When the workflow parks on `ReceiveOrTimeout`, the in-memory instance is snapshotted and forgotten. The `KafkaInboxBridge` reconstitutes it from the snapshot when the matching message arrives.
+3. **Timeout race.** The same suspension carries a deadline; the `DeadlinePoller` fires `engine.ExpireWait` when it elapses, taking the timeout branch of the workflow.
+4. **Audit feed without Kafka.** The `--role audit` CLI doesn't touch Kafka — it subscribes to the Postgres event stream via `LISTEN`/`NOTIFY`. The audit story is "just another database client," no separate streaming infrastructure.
+5. **Topic-level decoupling.** The workflow's `MessageActivity` listens on a `messageType` string (`manager-decision`), not on a Kafka topic — the wire mapping is a host-side configuration concern, not part of the workflow definition.

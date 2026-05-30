@@ -36,10 +36,10 @@ file class AlwaysFailActivity : Activity
 
 public class SubWorkflowActivityTests
 {
-    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventLog Store) CreateEngine()
     {
-        var store = new InMemoryWorkflowEventStore();
-        return (new WorkflowEngine(eventStore: store), store);
+        var store = new InMemoryWorkflowEventLog();
+        return (new WorkflowEngine(eventLog: store), store);
     }
 
     private static WorkflowNet BuildChild(string name, params Activity[] activities)
@@ -65,7 +65,7 @@ public class SubWorkflowActivityTests
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
         completed.IsComplete.Should().BeTrue();
 
-        var events = await store.LoadAsync("parent-001");
+        var events = await store.ReadInstanceAsync("parent-001");
         events.Should().ContainSingle(e => e is WorkflowStartedEvent);
         events.Should().ContainSingle(e => e is WorkflowCompletedEvent);
         events.OfType<TransitionCompletedEvent>().Should().Contain(e => e.ActivityId == "child");
@@ -88,7 +88,7 @@ public class SubWorkflowActivityTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("parent-002");
+        var events = await store.ReadInstanceAsync("parent-002");
         var subEvent = events.OfType<TransitionCompletedEvent>().First(e => e.ActivityId == "child");
         subEvent.OutputData.Should().ContainKey("child_saw");
         subEvent.OutputData["child_saw"].Should().Be("hello");
@@ -108,7 +108,7 @@ public class SubWorkflowActivityTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("parent-003");
+        var events = await store.ReadInstanceAsync("parent-003");
         var subEvent = events.OfType<TransitionCompletedEvent>().First(e => e.ActivityId == "child");
         subEvent.OutputData.Should().ContainKey("child_result");
         subEvent.OutputData["child_result"].Should().Be(42);
@@ -132,7 +132,7 @@ public class SubWorkflowActivityTests
         completed.Error.Should().NotBeNull();
         completed.Error!.Message.Should().Contain("failing-child");
 
-        var events = await store.LoadAsync("parent-004");
+        var events = await store.ReadInstanceAsync("parent-004");
         events.OfType<TransitionFailedEvent>().Should().ContainSingle(e => e.ActivityId == "failing-child");
         events.Should().ContainSingle(e => e is WorkflowFailedEvent);
     }
@@ -153,7 +153,7 @@ public class SubWorkflowActivityTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("parent-005");
+        var events = await store.ReadInstanceAsync("parent-005");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().Contain(e => e.ActivityId == "before");
         transitions.Should().Contain(e => e.ActivityId == "child");
@@ -180,7 +180,7 @@ public class SubWorkflowActivityTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("parent-006");
+        var events = await store.ReadInstanceAsync("parent-006");
         var subEvent = events.OfType<TransitionCompletedEvent>().First(e => e.ActivityId == "child");
         subEvent.OutputData.Should().ContainKey("from_child");
         subEvent.OutputData["from_child"].Should().Be("yes");
@@ -206,7 +206,7 @@ public class SubWorkflowActivityTests
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
         // Parent store sees the child sub-workflow; grandchild is internal to the child engine
-        var events = await store.LoadAsync("parent-007");
+        var events = await store.ReadInstanceAsync("parent-007");
         var subEvent = events.OfType<TransitionCompletedEvent>().First(e => e.ActivityId == "child");
         subEvent.OutputData.Should().ContainKey("depth");
         subEvent.OutputData["depth"].Should().Be(2);

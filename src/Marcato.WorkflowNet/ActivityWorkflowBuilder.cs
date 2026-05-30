@@ -23,6 +23,12 @@ public class ActivityWorkflowBuilder
     // the only live token is the one entering it — so it cannot be authored inside a Fork branch.
     private int _concurrencyDepth;
 
+    // When set, an activity's transition id is its (caller-guaranteed unique) Activity.Id verbatim,
+    // with no random GUID suffix. The serialization loader turns this on so transition ids derive
+    // deterministically from the definition's step names — required for event-log/snapshot
+    // correlation to survive a reload of the same definition.
+    private bool _stableTransitionIds;
+
     public ActivityWorkflowBuilder(string name)
     {
         _net = new WorkflowNet { Name = name };
@@ -52,6 +58,25 @@ public class ActivityWorkflowBuilder
     }
 
     /// <summary>
+    /// Derive transition ids directly from each activity's <see cref="Activity.Id"/> instead of
+    /// appending a random GUID suffix. The caller must guarantee ids are unique across the
+    /// workflow (the serialization loader enforces this via globally-unique step names). Enables
+    /// a serialized definition to round-trip to the same net, so event logs and snapshots keyed
+    /// by transition id stay valid across reloads.
+    /// </summary>
+    public ActivityWorkflowBuilder WithStableTransitionIds()
+    {
+        _stableTransitionIds = true;
+        return this;
+    }
+
+    // Transition id for a user-facing activity step: verbatim id in stable mode, else GUID-suffixed.
+    private string MakeTransitionId(Activity activity, string kindInfix)
+        => _stableTransitionIds
+            ? activity.Id
+            : $"{activity.Id}_{kindInfix}{Guid.NewGuid().ToString("N")[..8]}";
+
+    /// <summary>
     /// Start the workflow with a source place
     /// Optional: source place is created automatically in the constructor
     /// </summary>
@@ -69,7 +94,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "");
 
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -92,7 +117,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_manual_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "manual_");
         var transition = _net.AddTransition<ManualTransition>(transId);
         transition.RequiredRole = requiredRole;
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -115,7 +140,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_message_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "message_");
         var transition = _net.AddTransition<MessageTransition>(transId);
         transition.MessageType = messageType;
         transition.CorrelationKey = correlationKey;
@@ -139,7 +164,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_timed_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "timed_");
         var transition = _net.AddTransition<TimedTransition>(transId);
         transition.Delay = delay;
         _net.AddArc<NormalArc>(_currentOutput, transition);

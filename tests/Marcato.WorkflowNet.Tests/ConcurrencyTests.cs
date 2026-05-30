@@ -44,10 +44,10 @@ public class DelayActivity : Activity
 
 public class ConcurrencyTests
 {
-    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventLog Store) CreateEngine()
     {
-        var store = new InMemoryWorkflowEventStore();
-        return (new WorkflowEngine(eventStore: store), store);
+        var store = new InMemoryWorkflowEventLog();
+        return (new WorkflowEngine(eventLog: store), store);
     }
 
     /// <summary>
@@ -107,7 +107,7 @@ public class ConcurrencyTests
         var instance = engine.CreateInstance(workflow, "overlap-001");
         await engine.ExecuteToCompletion(instance);
 
-        var events = await store.LoadAsync("overlap-001");
+        var events = await store.ReadInstanceAsync("overlap-001");
 
         var eventA = events.OfType<TransitionCompletedEvent>().First(e => e.ActivityId == "branch-a");
         var eventB = events.OfType<TransitionCompletedEvent>().First(e => e.ActivityId == "branch-b");
@@ -147,7 +147,7 @@ public class ConcurrencyTests
 
         // The EndActivity fires after the join and CopyData(incomingToken) so its
         // OutputData has everything that the join merged from all three branches.
-        var events = await store.LoadAsync("merge-001");
+        var events = await store.ReadInstanceAsync("merge-001");
         var endEvent = events.OfType<TransitionCompletedEvent>()
             .First(e => e.ActivityType == "EndActivity");
 
@@ -193,7 +193,7 @@ public class ConcurrencyTests
         sw.ElapsedMilliseconds.Should().BeLessThan(fastMs + mediumMs + slowMs - 50,
             because: "parallel execution should be bounded by the slowest branch, not the sum");
 
-        var events = await store.LoadAsync("varying-001");
+        var events = await store.ReadInstanceAsync("varying-001");
         var completed_ids = events.OfType<TransitionCompletedEvent>()
             .Select(e => e.ActivityId)
             .ToList();
@@ -237,7 +237,7 @@ public class ConcurrencyTests
         sw.ElapsedMilliseconds.Should().BeLessThan(delayMs * 3,
             because: $"{branchCount} branches running sequentially would take {branchCount * delayMs} ms");
 
-        var events = await store.LoadAsync("large-fork-001");
+        var events = await store.ReadInstanceAsync("large-fork-001");
         for (int i = 0; i < branchCount; i++)
             events.OfType<TransitionCompletedEvent>()
                 .Should().Contain(e => e.ActivityId == $"branch-{i}");
@@ -271,7 +271,7 @@ public class ConcurrencyTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("nested-fork-001");
+        var events = await store.ReadInstanceAsync("nested-fork-001");
         var ranIds = events.OfType<TransitionCompletedEvent>()
             .Select(e => e.ActivityId)
             .ToList();
@@ -357,7 +357,7 @@ public class ConcurrencyTests
         var instance = engine.CreateInstance(workflow, "interleave-001");
         await engine.ExecuteToCompletion(instance);
 
-        var events = await store.LoadAsync("interleave-001");
+        var events = await store.ReadInstanceAsync("interleave-001");
 
         // Collect sequence numbers for branch Started and Completed events only
         var startedSeqs = events

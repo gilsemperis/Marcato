@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Marcato.WorkflowNet\Marcato.WorkflowNet.csproj" />
+    <ProjectReference Include="..\..\src\Marcato.WorkflowNet.Serialization\Marcato.WorkflowNet.Serialization.csproj" />
   </ItemGroup>
 
 </Project>

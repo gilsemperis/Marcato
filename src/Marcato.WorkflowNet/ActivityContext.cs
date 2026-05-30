@@ -20,18 +20,25 @@ public class ActivityContext : IActivityContext
 
     public ILogger Logger { get; init; }
 
+    public IReadOnlyDictionary<string, object> Config { get; init; }
+
+    private static readonly IReadOnlyDictionary<string, object> EmptyConfig =
+        new Dictionary<string, object>();
+
     public ActivityContext(
         string workflowInstanceId,
         string? workflowName,
         IDictionary<string, object> workflowVariables,
         IServiceProvider serviceProvider,
-        ILogger logger)
+        ILogger logger,
+        IReadOnlyDictionary<string, object>? config = null)
     {
         WorkflowInstanceId = workflowInstanceId ?? throw new ArgumentNullException(nameof(workflowInstanceId));
         WorkflowName = workflowName;
         WorkflowVariables = workflowVariables ?? throw new ArgumentNullException(nameof(workflowVariables));
         ServiceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
         Logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        Config = config ?? EmptyConfig;
     }
 }
 

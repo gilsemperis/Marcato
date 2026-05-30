@@ -40,10 +40,10 @@ public class ResetTagActivity : Activity
 
 public class ResetArcTests
 {
-    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventLog Store) CreateEngine()
     {
-        var store = new InMemoryWorkflowEventStore();
-        return (new WorkflowEngine(eventStore: store), store);
+        var store = new InMemoryWorkflowEventLog();
+        return (new WorkflowEngine(eventLog: store), store);
     }
 
     [Fact]
@@ -157,7 +157,7 @@ public class ResetArcTests
         instance.Marking.CountAt(instance.Workflow.SinkPlace!).Should().Be(1);
         instance.Marking.CountAt(instance.Workflow.GetPlace("scratch")).Should().Be(0);
 
-        var events = await store.LoadAsync(instanceId);
+        var events = await store.ReadInstanceAsync(instanceId);
         var cleanup = events.OfType<TransitionCompletedEvent>().Single(e => e.TransitionId == "tc");
         cleanup.OutputData.ContainsKey("drainedMarker").Should().Be(preserve);
     }

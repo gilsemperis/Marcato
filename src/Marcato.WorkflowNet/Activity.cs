@@ -16,6 +16,14 @@ public interface IActivityContext
     IDictionary<string, object> WorkflowVariables { get; }
     IServiceProvider ServiceProvider { get; }
     ILogger Logger { get; }
+
+    /// <summary>
+    /// Static per-step configuration declared in the workflow definition (the <c>with:</c> block
+    /// of a serialized step). Distinct from token <see cref="IToken.Data"/>: config is fixed at
+    /// authoring time and identical for every instance, whereas token data flows and mutates at
+    /// runtime. Empty for steps with no declared config.
+    /// </summary>
+    IReadOnlyDictionary<string, object> Config { get; }
 }
 
 /// <summary>
