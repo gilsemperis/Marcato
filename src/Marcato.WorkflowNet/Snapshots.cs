@@ -29,6 +29,35 @@ public record WorkflowSnapshot
 
     /// <summary>Token distribution across places at snapshot time.</summary>
     public required IReadOnlyList<PlaceMarking> Marking { get; init; }
+
+    /// <summary>
+    /// The external-trigger waits this instance is parked on, captured so the correlation and
+    /// deadline indexes can be rehydrated on restart without recomputing. Empty unless
+    /// <see cref="Status"/> is <see cref="WorkflowInstanceStatus.Waiting"/>. The absolute deadline
+    /// is recorded here because it is anchored at park and is <em>not</em> re-derivable from the
+    /// marking (a relative <c>Delay</c> would resolve to a different instant at reconstruction time).
+    /// </summary>
+    public IReadOnlyList<SnapshotWait> OpenWaits { get; init; } = Array.Empty<SnapshotWait>();
+}
+
+/// <summary>
+/// A single external-trigger wait a parked instance is registered for — the durable record from
+/// which the correlation and deadline indexes are rehydrated. Mirrors the registrations the engine
+/// makes at park (<see cref="ICorrelationStore"/> and <see cref="IDeadlineStore"/>).
+/// </summary>
+public record SnapshotWait
+{
+    /// <summary>The transition the instance is parked on.</summary>
+    public required string TransitionId { get; init; }
+
+    /// <summary>Message type awaited, or empty for a pure timed wait.</summary>
+    public string MessageType { get; init; } = string.Empty;
+
+    /// <summary>Correlation value awaited, or empty if this wait has no correlated message.</summary>
+    public string CorrelationValue { get; init; } = string.Empty;
+
+    /// <summary>Absolute UTC instant this wait times out at, or null if it has no deadline.</summary>
+    public DateTimeOffset? Deadline { get; init; }
 }
 
 /// <summary>Tokens present in a single place at snapshot time.</summary>
@@ -62,6 +91,15 @@ public interface ISnapshotStore
 
     /// <summary>Return the most recent snapshot for an instance, or null if none exists.</summary>
     Task<WorkflowSnapshot?> LoadLatestAsync(string instanceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Return the latest snapshot of every instance currently parked on an external trigger
+    /// (<see cref="WorkflowSnapshot.Status"/> == <see cref="WorkflowInstanceStatus.Waiting"/>).
+    /// Used at startup to rehydrate the correlation and deadline indexes from durable state, so a
+    /// host restart re-arms in-flight waits instead of silently dropping them. Stores that cannot
+    /// enumerate (e.g. <see cref="NullSnapshotStore"/>) return empty.
+    /// </summary>
+    Task<IReadOnlyList<WorkflowSnapshot>> ListWaitingAsync(CancellationToken cancellationToken = default);
 }
 
 // ─── ISnapshotPolicy ────────────────────────────────────────────────────────
@@ -135,6 +173,17 @@ public class InMemorySnapshotStore : ISnapshotStore
         lock (_lock)
             return Task.FromResult(_store.TryGetValue(instanceId, out var s) ? s : null);
     }
+
+    public Task<IReadOnlyList<WorkflowSnapshot>> ListWaitingAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            IReadOnlyList<WorkflowSnapshot> waiting = _store.Values
+                .Where(s => s.Status == WorkflowInstanceStatus.Waiting)
+                .ToList();
+            return Task.FromResult(waiting);
+        }
+    }
 }
 
 /// <summary>
@@ -149,14 +198,22 @@ public class NullSnapshotStore : ISnapshotStore
 
     public Task<WorkflowSnapshot?> LoadLatestAsync(string instanceId, CancellationToken cancellationToken = default)
         => Task.FromResult<WorkflowSnapshot?>(null);
+
+    public Task<IReadOnlyList<WorkflowSnapshot>> ListWaitingAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<WorkflowSnapshot>>(Array.Empty<WorkflowSnapshot>());
 }
 
 // ─── Snapshot helpers ────────────────────────────────────────────────────────
 
 internal static class SnapshotHelper
 {
-    /// <summary>Capture current instance marking and variables into a snapshot.</summary>
-    internal static WorkflowSnapshot Capture(WorkflowInstance instance, long eventSequenceNumber)
+    /// <summary>
+    /// Capture current instance marking and variables into a snapshot. <paramref name="openWaits"/>
+    /// records the external-trigger waits the instance is parked on (supplied only by the park path);
+    /// it is empty for ordinary mid-execution snapshots.
+    /// </summary>
+    internal static WorkflowSnapshot Capture(WorkflowInstance instance, long eventSequenceNumber,
+        IReadOnlyList<SnapshotWait>? openWaits = null)
     {
         var marking = instance.Marking.OccupiedPlaces()
             .Select(p => new PlaceMarking
@@ -180,7 +237,8 @@ internal static class SnapshotHelper
             EventSequenceNumber = eventSequenceNumber,
             Status = instance.Status,
             Variables = new Dictionary<string, object>(instance.Variables),
-            Marking = marking
+            Marking = marking,
+            OpenWaits = openWaits ?? Array.Empty<SnapshotWait>()
         };
     }
 }

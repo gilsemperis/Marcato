@@ -835,9 +835,7 @@ public class WorkflowEngine
     /// </summary>
     private async Task ParkInstanceAsync(WorkflowInstance instance, List<Transition> waits)
     {
-        // Snapshot unconditionally — the in-memory object may be discarded after this returns.
-        var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence);
-        await _snapshotStore.SaveAsync(snapshot);
+        var openWaits = new List<SnapshotWait>(waits.Count);
 
         foreach (var wait in waits)
         {
@@ -858,6 +856,15 @@ public class WorkflowEngine
                 Deadline = due
             });
 
+            // Carry the same registrations into the snapshot so they can be rehydrated on restart.
+            openWaits.Add(new SnapshotWait
+            {
+                TransitionId = wait.Id,
+                MessageType = awaited?.MessageType ?? string.Empty,
+                CorrelationValue = awaited?.CorrelationValue ?? string.Empty,
+                Deadline = due
+            });
+
             _logger.LogInformation(
                 "Workflow {InstanceId} parked on transition '{TransitionId}' " +
                 "(type={MessageType}, correlation={CorrelationValue}, deadline={Deadline})",
@@ -865,6 +872,12 @@ public class WorkflowEngine
         }
 
         instance.Status = WorkflowInstanceStatus.Waiting;
+
+        // Snapshot last, with status=Waiting and the open waits recorded — a complete,
+        // self-describing recovery point. The in-memory object may be discarded after this returns;
+        // the snapshot is what the correlation/deadline indexes are rebuilt from on restart.
+        var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence, openWaits);
+        await _snapshotStore.SaveAsync(snapshot);
     }
 
     /// <summary>

@@ -49,6 +49,19 @@ builder.Services.AddSingleton(sp => new WorkflowEngine(
 var workflowNet = ExpenseFlowWorkflow.Build();
 builder.Services.AddSingleton<IWorkflowRegistry>(new InMemoryWorkflowRegistry().Register(workflowNet));
 
+// --- Startup index rehydration ----------------------------------------------------------------
+// Rebuilds the correlation + deadline indexes from durable snapshots BEFORE the inbox bridge and
+// deadline poller start. The in-memory stores above are empty on a fresh process, so without this
+// a manager-decision arriving after a host restart would resolve to nothing (silent no-op) and a
+// parked deadline would never fire. Registered first so the host awaits its rehydrate pass before
+// starting the consumers below.
+builder.Services.AddSingleton(sp => new WorkflowIndexRehydrator(
+    sp.GetRequiredService<ISnapshotStore>(),
+    sp.GetRequiredService<ICorrelationStore>(),
+    sp.GetRequiredService<IDeadlineStore>(),
+    sp.GetService<ILoggerFactory>()?.CreateLogger<WorkflowIndexRehydrator>()));
+builder.Services.AddHostedService<IndexRehydrationService>();
+
 // --- Kafka publisher + inbox bridge for manager-decision resumes ------------------------------
 var kafkaOpts = new KafkaConnectionOptions
 {

@@ -59,9 +59,18 @@ CREATE TRIGGER trg_{options.TablePrefix}workflow_events_notify
 CREATE TABLE IF NOT EXISTS {options.SnapshotsTable} (
     instance_id           text        PRIMARY KEY,
     event_sequence_number bigint      NOT NULL,
+    status                text        NOT NULL DEFAULT '',
     snapshot_json         jsonb       NOT NULL,
     created_at            timestamptz NOT NULL DEFAULT now()
 );
+
+-- status mirrors WorkflowSnapshot.Status; promoted to a column so ListWaitingAsync can index the
+-- 'Waiting' rows for startup rehydration without parsing snapshot_json. ADD COLUMN covers tables
+-- created before this column existed.
+ALTER TABLE {options.SnapshotsTable} ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS ix_{options.TablePrefix}workflow_snapshots_status
+    ON {options.SnapshotsTable} (status);
 ";
 
         await using var cmd = new NpgsqlCommand(ddl, conn);

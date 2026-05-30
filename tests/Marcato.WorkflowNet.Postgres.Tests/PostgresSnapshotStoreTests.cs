@@ -61,6 +61,40 @@ public sealed class PostgresSnapshotStoreTests
         loaded!.EventSequenceNumber.Should().Be(11);
     }
 
+    [Fact]
+    public async Task ListWaiting_ReturnsOnlyWaitingSnapshots_WithOpenWaitsIntact()
+    {
+        var store = new PostgresSnapshotStore(_fx.Options);
+        var waitingId = NewInstanceId();
+        var runningId = NewInstanceId();
+        var deadline = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+
+        // A running snapshot (must be excluded) and a waiting one carrying open waits.
+        await store.SaveAsync(MakeSnapshot(runningId, seq: 1));
+        await store.SaveAsync(MakeSnapshot(waitingId, seq: 2) with
+        {
+            Status = WorkflowInstanceStatus.Waiting,
+            OpenWaits = new[]
+            {
+                new SnapshotWait { TransitionId = "recv", MessageType = "manager-decision", CorrelationValue = waitingId },
+                new SnapshotWait { TransitionId = "timeout", Deadline = deadline }
+            }
+        });
+
+        var waiting = await store.ListWaitingAsync();
+
+        // Only the waiting instance comes back (other tests' rows may also be waiting, so filter to ours).
+        var mine = waiting.Should().ContainSingle(s => s.WorkflowInstanceId == waitingId).Subject;
+        waiting.Should().NotContain(s => s.WorkflowInstanceId == runningId);
+
+        mine.Status.Should().Be(WorkflowInstanceStatus.Waiting);
+        mine.OpenWaits.Should().HaveCount(2);
+        mine.OpenWaits.Should().ContainSingle(w => w.MessageType == "manager-decision")
+            .Which.CorrelationValue.Should().Be(waitingId);
+        mine.OpenWaits.Should().ContainSingle(w => w.Deadline != null)
+            .Which.Deadline.Should().Be(deadline);
+    }
+
     private static WorkflowSnapshot MakeSnapshot(string id, long seq) => new()
     {
         WorkflowInstanceId = id,

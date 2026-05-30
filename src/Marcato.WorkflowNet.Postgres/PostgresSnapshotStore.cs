@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,16 +31,18 @@ public sealed class PostgresSnapshotStore : ISnapshotStore
 
         await using var cmd = new NpgsqlCommand(
             $@"INSERT INTO {_options.SnapshotsTable}
-                 (instance_id, event_sequence_number, snapshot_json, created_at)
-               VALUES (@id, @seq, @json::jsonb, now())
+                 (instance_id, event_sequence_number, status, snapshot_json, created_at)
+               VALUES (@id, @seq, @status, @json::jsonb, now())
                ON CONFLICT (instance_id) DO UPDATE
                    SET event_sequence_number = EXCLUDED.event_sequence_number,
+                       status                = EXCLUDED.status,
                        snapshot_json         = EXCLUDED.snapshot_json,
                        created_at            = EXCLUDED.created_at",
             conn);
-        cmd.Parameters.AddWithValue("id",   snapshot.WorkflowInstanceId);
-        cmd.Parameters.AddWithValue("seq",  snapshot.EventSequenceNumber);
-        cmd.Parameters.AddWithValue("json", json);
+        cmd.Parameters.AddWithValue("id",     snapshot.WorkflowInstanceId);
+        cmd.Parameters.AddWithValue("seq",    snapshot.EventSequenceNumber);
+        cmd.Parameters.AddWithValue("status", snapshot.Status.ToString());
+        cmd.Parameters.AddWithValue("json",   json);
 
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -62,5 +65,27 @@ public sealed class PostgresSnapshotStore : ISnapshotStore
         return JsonSerializer.Deserialize<WorkflowSnapshot>((string)result, WorkflowJson.Options)
             ?? throw new InvalidOperationException(
                 $"Snapshot row for instance '{instanceId}' deserialized to null.");
+    }
+
+    public async Task<IReadOnlyList<WorkflowSnapshot>> ListWaitingAsync(CancellationToken cancellationToken = default)
+    {
+        await using var conn = new NpgsqlConnection(_options.ConnectionString);
+        await conn.OpenAsync(cancellationToken);
+
+        await using var cmd = new NpgsqlCommand(
+            $"SELECT snapshot_json FROM {_options.SnapshotsTable} WHERE status = @status",
+            conn);
+        cmd.Parameters.AddWithValue("status", WorkflowInstanceStatus.Waiting.ToString());
+
+        var snapshots = new List<WorkflowSnapshot>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var json = reader.GetString(0);
+            var snapshot = JsonSerializer.Deserialize<WorkflowSnapshot>(json, WorkflowJson.Options)
+                ?? throw new InvalidOperationException("Waiting snapshot row deserialized to null.");
+            snapshots.Add(snapshot);
+        }
+        return snapshots;
     }
 }

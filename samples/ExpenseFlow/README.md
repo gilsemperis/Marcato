@@ -95,7 +95,7 @@ of events flowing through in real time.
 
 ## What this demonstrates about Marcato
 
-1. **Durable persistence.** Every lifecycle event lands in Postgres (`workflow_events`) and snapshots in `workflow_snapshots`. Kill the host mid-flight, restart, and instances resume from snapshot — Kafka messages queue while the host is down and deliver on reconnect.
+1. **Durable persistence + index rehydration.** Every lifecycle event lands in Postgres (`workflow_events`) and snapshots in `workflow_snapshots` — and a parked snapshot records its open waits (correlation values + the anchored timeout deadline). The correlation and deadline indexes are in-memory here, so they're empty on a fresh process; at startup the host's rehydrator reprojects them from the waiting snapshots (`re-armed N correlation(s) and N deadline(s)` in the log) **before** the Kafka bridge and deadline poller start. Kill the host mid-flight, restart, and a reply that arrives afterward still resumes the right instance — and the timeout still fires — because the indexes were rebuilt from durable state, not lost with the process.
 2. **Message-wait suspension.** When the workflow parks on `ReceiveOrTimeout`, the in-memory instance is snapshotted and forgotten. The `KafkaInboxBridge` reconstitutes it from the snapshot when the matching message arrives.
 3. **Timeout race.** The same suspension carries a deadline; the `DeadlinePoller` fires `engine.ExpireWait` when it elapses, taking the timeout branch of the workflow.
 4. **Audit feed without Kafka.** The `--role audit` CLI doesn't touch Kafka — it subscribes to the Postgres event stream via `LISTEN`/`NOTIFY`. The audit story is "just another database client," no separate streaming infrastructure.
