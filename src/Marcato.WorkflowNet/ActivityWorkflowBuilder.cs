@@ -847,6 +847,13 @@ public class BranchBuilder
         return WithBranchContext(() => _parent.Fork(forkId, configure));
     }
 
+    /// <summary>Add a sub-workflow step within this branch (stable id) — see
+    /// <see cref="ActivityWorkflowBuilder.SubWorkflow(string,WorkflowNet,WorkflowEngine)"/>.</summary>
+    public BranchBuilder SubWorkflow(string id, WorkflowNet childWorkflow, WorkflowEngine engine)
+    {
+        return WithBranchContext(() => _parent.SubWorkflow(id, childWorkflow, engine));
+    }
+
     /// <summary>
     /// Add a while loop within this branch
     /// </summary>

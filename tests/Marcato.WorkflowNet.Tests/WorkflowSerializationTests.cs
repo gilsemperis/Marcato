@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -262,6 +263,169 @@ steps:
     private static WorkflowDefinitionLoader KindLoader() =>
         new(new ActivityRegistry().Register<NoOpActivity>("Step"));
 
+    // --- fork --------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Fork_RunsAllBranches()
+    {
+        var net = new WorkflowDefinitionLoader(new ActivityRegistry()
+            .Register<NoOpActivity>("Left").Register<NoOpActivity>("Right").Register<NoOpActivity>("Finish"))
+            .Load(@"
+name: parallel-flow
+steps:
+  - fork: checks
+    branches:
+      - do:
+          - activity: Left
+            name: left
+      - do:
+          - activity: Right
+            name: right
+  - activity: Finish
+    name: finish
+");
+        var store = new InMemoryWorkflowEventLog();
+        var engine = new WorkflowEngine(eventLog: store);
+        var completed = await engine.ExecuteToCompletion(engine.CreateInstance(net, "pf-001"));
+
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        var done = (await store.ReadInstanceAsync("pf-001")).OfType<TransitionCompletedEvent>()
+            .Select(e => e.ActivityId).ToList();
+        done.Should().Contain(new[] { "left", "right", "finish" });
+    }
+
+    // --- receive (message-or-timeout) --------------------------------------------------------
+
+    private const string ApprovalFlowYaml = @"
+name: approval-flow
+steps:
+  - activity: SetReq
+    name: set-req
+  - receive: await
+    messageType: approval
+    correlationKey: requestId
+    timeout: 60s
+    onReply:
+      do:
+        - activity: Approve
+          name: approved
+    onTimeout:
+      do:
+        - activity: Escalate
+          name: escalated
+";
+
+    private static WorkflowDefinitionLoader ApprovalLoader() => new(new ActivityRegistry()
+        .Register<SetReqActivity>("SetReq")
+        .Register<NoOpActivity>("Approve").Register<NoOpActivity>("Escalate"));
+
+    [Fact]
+    public void Receive_BuildsMessageAndTimedTransitions_WithStableIds()
+    {
+        var net = ApprovalLoader().Load(ApprovalFlowYaml);
+
+        var msg = net.Transitions.OfType<MessageTransition>().Single(t => t.Id == "await_receive");
+        msg.MessageType.Should().Be("approval");
+        msg.CorrelationKey.Should().Be("requestId");
+        net.Transitions.OfType<TimedTransition>().Single(t => t.Id == "await_timeout")
+            .Delay.Should().Be(TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
+    public async Task Receive_TakesReplyBranch_OnResume()
+    {
+        var net = ApprovalLoader().Load(ApprovalFlowYaml);
+        var store = new InMemoryWorkflowEventLog();
+        var engine = new WorkflowEngine(
+            eventLog: store,
+            snapshotStore: new InMemorySnapshotStore(),
+            correlationStore: new InMemoryCorrelationStore());
+
+        var instance = engine.CreateInstance(net, "ap-001");   // set-req stamps requestId=R1
+        await engine.ExecuteToCompletion(instance);
+        instance.Status.Should().Be(WorkflowInstanceStatus.Waiting);
+
+        var resumed = await engine.Resume(net, "approval", "R1");
+        resumed!.Status.Should().Be(WorkflowInstanceStatus.Completed);
+
+        var done = (await store.ReadInstanceAsync("ap-001")).OfType<TransitionCompletedEvent>()
+            .Select(e => e.ActivityId).ToList();
+        done.Should().Contain("approved");
+        done.Should().NotContain("escalated");
+    }
+
+    // --- recover -----------------------------------------------------------------------------
+
+    [Fact]
+    public void Recover_BuildsRecoveryScope_WithStableIds()
+    {
+        var net = new WorkflowDefinitionLoader(new ActivityRegistry().Register<NoOpActivity>("Charge"))
+            .Load(@"
+name: recover-flow
+steps:
+  - recover: charge-scope
+    maxRetries: 2
+    do:
+      - activity: Charge
+        name: charge
+");
+        net.Transitions.Select(t => t.Id).Should()
+            .Contain(new[] { "charge-scope_rp_enter", "charge-scope_rp_exit", "charge" });
+    }
+
+    // --- sub-workflow ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task SubWorkflow_RunsChildOnSameEngine_AndContinues()
+    {
+        var child = new WorkflowDefinitionLoader(new ActivityRegistry().Register<NoOpActivity>("ChildStep"))
+            .Load(@"
+name: child-wf
+steps:
+  - activity: ChildStep
+    name: child-step
+");
+        var childRegistry = new InMemoryWorkflowRegistry().Register(child);
+
+        var store = new InMemoryWorkflowEventLog();
+        var engine = new WorkflowEngine(eventLog: store);
+
+        var parent = new WorkflowDefinitionLoader(
+            new ActivityRegistry().Register<NoOpActivity>("AfterChild"),
+            engine: engine, childWorkflows: childRegistry)
+            .Load(@"
+name: parent-wf
+steps:
+  - subWorkflow: child-wf
+    name: call-child
+  - activity: AfterChild
+    name: after-child
+");
+
+        var completed = await engine.ExecuteToCompletion(engine.CreateInstance(parent, "pw-001"));
+        completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
+
+        // The sub-workflow transition completing proves the child ran to completion inside the
+        // parent (a child failure would fail the step); after-child proves flow continued past it.
+        // Assert on the stable TransitionId ("call-child" = the step name); the activity id is the
+        // child workflow's name ("child-wf").
+        var done = (await store.ReadInstanceAsync("pw-001")).OfType<TransitionCompletedEvent>()
+            .Select(e => e.TransitionId).ToList();
+        done.Should().Contain(new[] { "call-child", "after-child" });
+    }
+
+    [Fact]
+    public void SubWorkflow_WithoutEngineOrRegistry_Throws()
+    {
+        var act = () => new WorkflowDefinitionLoader(new ActivityRegistry()).Load(@"
+name: bad
+steps:
+  - subWorkflow: child-wf
+    name: call-child
+");
+        act.Should().Throw<WorkflowDefinitionException>().WithMessage("*engine*");
+    }
+
     // --- test activities ---------------------------------------------------------------------
 
     public sealed class SetValidityActivity : Activity
@@ -291,6 +455,16 @@ steps:
     {
         public override Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
             => Task.FromResult(CopyData(incomingToken));
+    }
+
+    public sealed class SetReqActivity : Activity
+    {
+        public override Task<TokenData> Execute(IActivityContext context, IToken incomingToken)
+        {
+            var result = CopyData(incomingToken);
+            result.SetValue("requestId", "R1");
+            return Task.FromResult(result);
+        }
     }
 
     public sealed class InitCountActivity : Activity

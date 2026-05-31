@@ -1,13 +1,13 @@
 using System;
 using System.Collections.Concurrent;
 
-namespace Marcato.WorkflowNet.Kafka;
+namespace Marcato.WorkflowNet;
 
 /// <summary>
-/// Host-side registry mapping workflow names to <see cref="WorkflowNet"/> definitions. Required
-/// because the engine's <c>Resume</c> and <c>ExpireWait</c> take the workflow as a parameter, but
-/// the inbox bridge / deadline poller only know the instance id at dispatch time. The instance's
-/// snapshot carries the workflow name, which is looked up here.
+/// Registry mapping workflow names to <see cref="WorkflowNet"/> definitions. Used wherever a
+/// workflow must be resolved by name rather than held directly: the Kafka inbox bridge / deadline
+/// poller resolve the definition for a snapshot's workflow name, and the serialization loader
+/// resolves a <c>subWorkflow:</c> reference to its child net.
 /// </summary>
 public interface IWorkflowRegistry
 {

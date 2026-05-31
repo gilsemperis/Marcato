@@ -23,8 +23,8 @@ public sealed class WorkflowDefinition
 
 /// <summary>
 /// One node in a step sequence. The node kind is identified by which discriminator key is set —
-/// exactly one of <see cref="Activity"/>, <see cref="Decision"/>, or <see cref="Repeat"/>. (Fork /
-/// Recover / Receive / SubWorkflow will add their own discriminators later.)
+/// exactly one of <see cref="Activity"/>, <see cref="Decision"/>, <see cref="Repeat"/>,
+/// <see cref="Fork"/>, <see cref="Receive"/>, <see cref="Recover"/>, or <see cref="SubWorkflow"/>.
 /// </summary>
 public sealed class StepDefinition
 {
@@ -38,6 +38,20 @@ public sealed class StepDefinition
 
     /// <summary>Repeat (while-loop) id. Body runs while <see cref="While"/> evaluates true.</summary>
     public string? Repeat { get; set; }
+
+    /// <summary>Fork (parallel AND-split/join) id. Branches under <see cref="Branches"/> run concurrently.</summary>
+    public string? Fork { get; set; }
+
+    /// <summary>Receive-or-timeout id. Races a message wait (<see cref="OnReply"/>) against a
+    /// <see cref="Timeout"/> (<see cref="OnTimeout"/>).</summary>
+    public string? Receive { get; set; }
+
+    /// <summary>Recovery-point scope id. Wraps <see cref="Do"/> with rollback/retry on failure.</summary>
+    public string? Recover { get; set; }
+
+    /// <summary>Sub-workflow: the name of a child workflow resolved from the registry, run inline.
+    /// Requires a <see cref="Name"/> (its stable transition id) and an engine + registry on the loader.</summary>
+    public string? SubWorkflow { get; set; }
 
     // --- common --------------------------------------------------------------------------------
 
@@ -67,20 +81,47 @@ public sealed class StepDefinition
     /// <summary>timed kind: the delay before the transition fires, e.g. <c>30s</c>, <c>15m</c>, <c>24h</c>.</summary>
     public string? Delay { get; set; }
 
-    // --- decision fields -----------------------------------------------------------------------
+    // --- decision / fork fields ----------------------------------------------------------------
 
-    /// <summary>Conditional branches, evaluated in order (guards may overlap; first-match wins).</summary>
+    /// <summary>
+    /// Decision: conditional branches, evaluated in order (first-match wins). Fork: the parallel
+    /// branches (their <see cref="BranchDefinition.When"/> is unused).
+    /// </summary>
     public List<BranchDefinition> Branches { get; set; } = new();
 
-    /// <summary>Fallback branch taken when no <see cref="BranchDefinition.When"/> matches.</summary>
+    /// <summary>Decision: fallback branch taken when no <see cref="BranchDefinition.When"/> matches.</summary>
     public ElseDefinition? Else { get; set; }
 
-    // --- repeat fields -------------------------------------------------------------------------
+    // --- repeat / recover fields ---------------------------------------------------------------
 
     /// <summary>Repeat loop guard: the body runs while this evaluates true. See <see cref="GuardCompiler"/>.</summary>
     public string? While { get; set; }
 
-    /// <summary>Repeat loop body: the step sequence executed on each iteration.</summary>
+    /// <summary>Repeat loop body, or recovery-point scope body: the step sequence to run.</summary>
+    public List<StepDefinition> Do { get; set; } = new();
+
+    /// <summary>Recover: rollback-and-resume attempts before escalating. 0 (default) = escalate immediately.</summary>
+    public int MaxRetries { get; set; }
+
+    // --- receive (message-or-timeout) fields ---------------------------------------------------
+    // Reuses MessageType / CorrelationKey (above) — a step is either a message-kind activity or a
+    // receive, never both.
+
+    /// <summary>Receive: how long to wait before taking the timeout branch, e.g. <c>60s</c>, <c>48h</c>.</summary>
+    public string? Timeout { get; set; }
+
+    /// <summary>Receive: the branch taken when the message arrives.</summary>
+    public StepBlock? OnReply { get; set; }
+
+    /// <summary>Receive: the branch taken when the timeout elapses.</summary>
+    public StepBlock? OnTimeout { get; set; }
+}
+
+/// <summary>A bare step sequence under a <c>do:</c> key — used by fork branches and the
+/// receive reply/timeout branches.</summary>
+public sealed class StepBlock
+{
+    /// <summary>The nested step sequence.</summary>
     public List<StepDefinition> Do { get; set; } = new();
 }
 
