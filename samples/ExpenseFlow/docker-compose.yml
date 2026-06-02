@@ -62,6 +62,21 @@ services:
     ports:
       - "8080:8080"
 
+  # Lightweight Postgres browser. Open http://localhost:8081 and log in with
+  # System=PostgreSQL, Server=postgres, Username=marcato, Password=marcato, Database=marcato
+  # (the server field is pre-filled via ADMINER_DEFAULT_SERVER). Inspect the workflow_events
+  # and workflow_snapshots tables to watch the durable log + snapshots fill in live.
+  adminer:
+    image: adminer:4.8.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+      ADMINER_DESIGN: dracula
+    ports:
+      - "8081:8080"
+
   host:
     build:
       # Repo root, so the Dockerfile can COPY src/ and samples/.

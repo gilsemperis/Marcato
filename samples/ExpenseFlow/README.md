@@ -37,6 +37,7 @@ The workflow:
 | `postgres` | `postgres:16-alpine` | Event log + snapshots (+ LISTEN/NOTIFY for audit) |
 | `kafka` | `confluentinc/cp-kafka:7.7.1` (KRaft) | Messaging between workflow + role CLIs |
 | `kafka-ui` | `provectuslabs/kafka-ui` | Web UI at http://localhost:8080 to inspect topics |
+| `adminer` | `adminer` | Web UI at http://localhost:8081 to browse Postgres (event log + snapshots) |
 | `host` | built from `Host/Dockerfile` | Workflow engine + Kafka inbox bridge + deadline poller |
 
 The three role CLIs (`employee`, `manager`, `audit`) run **outside compose** in your terminal,
@@ -76,6 +77,7 @@ of events flowing through in real time.
 | **Timeout escalation** | Submit over $500, **wait 60 seconds** without responding in manager — `EscalateToVp` fires, outcome is `escalated`. |
 | **Process restart mid-flight** | Submit over $500, then `docker compose restart host`. Approve in manager *after* the host is back. The host loads the snapshot, resumes the instance, and the workflow completes normally — the queued Kafka message is delivered after restart. |
 | **Multiple submissions** | Run several `--role employee` invocations in parallel; one manager queues them up. |
+| **Inspect durable state** | Open [Adminer](http://localhost:8081) (server `postgres`, user/pass/db `marcato`) and browse `workflow_events` and `workflow_snapshots` — watch the log and snapshots fill in as a flow runs. |
 
 > **Run a single manager.** The review topic is auto-created with one partition, so only one
 > `--role manager` terminal is ever assigned it; extra manager terminals join the group but stand by
