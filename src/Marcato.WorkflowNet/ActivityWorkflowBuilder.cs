@@ -23,6 +23,12 @@ public class ActivityWorkflowBuilder
     // the only live token is the one entering it — so it cannot be authored inside a Fork branch.
     private int _concurrencyDepth;
 
+    // When set, an activity's transition id is its (caller-guaranteed unique) Activity.Id verbatim,
+    // with no random GUID suffix. The serialization loader turns this on so transition ids derive
+    // deterministically from the definition's step names — required for event-log/snapshot
+    // correlation to survive a reload of the same definition.
+    private bool _stableTransitionIds;
+
     public ActivityWorkflowBuilder(string name)
     {
         _net = new WorkflowNet { Name = name };
@@ -52,6 +58,32 @@ public class ActivityWorkflowBuilder
     }
 
     /// <summary>
+    /// Derive transition ids directly from each activity's <see cref="Activity.Id"/> instead of
+    /// appending a random GUID suffix. The caller must guarantee ids are unique across the
+    /// workflow (the serialization loader enforces this via globally-unique step names). Enables
+    /// a serialized definition to round-trip to the same net, so event logs and snapshots keyed
+    /// by transition id stay valid across reloads.
+    /// </summary>
+    public ActivityWorkflowBuilder WithStableTransitionIds()
+    {
+        _stableTransitionIds = true;
+        return this;
+    }
+
+    // Transition id for a user-facing activity step: verbatim id in stable mode, else GUID-suffixed.
+    private string MakeTransitionId(Activity activity, string kindInfix)
+        => _stableTransitionIds
+            ? activity.Id
+            : $"{activity.Id}_{kindInfix}{Guid.NewGuid().ToString("N")[..8]}";
+
+    // Base id for a synthetic construct (Fork/ReceiveOrTimeout/RecoveryPoint/SubWorkflow). In stable
+    // mode the caller-supplied id is used verbatim — the caller guarantees uniqueness (the
+    // serialization loader does so via globally-unique step ids) — so the net round-trips to the
+    // same transition ids. Otherwise a GUID suffix keeps repeated fluent builds from colliding.
+    private string StableOr(string id)
+        => _stableTransitionIds ? id : $"{id}_{Guid.NewGuid().ToString("N")[..8]}";
+
+    /// <summary>
     /// Start the workflow with a source place
     /// Optional: source place is created automatically in the constructor
     /// </summary>
@@ -69,7 +101,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "");
 
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -92,7 +124,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_manual_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "manual_");
         var transition = _net.AddTransition<ManualTransition>(transId);
         transition.RequiredRole = requiredRole;
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -115,7 +147,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_message_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "message_");
         var transition = _net.AddTransition<MessageTransition>(transId);
         transition.MessageType = messageType;
         transition.CorrelationKey = correlationKey;
@@ -139,7 +171,7 @@ public class ActivityWorkflowBuilder
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var transId = $"{activity.Id}_timed_{Guid.NewGuid().ToString("N")[..8]}";
+        var transId = MakeTransitionId(activity, "timed_");
         var transition = _net.AddTransition<TimedTransition>(transId);
         transition.Delay = delay;
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -175,16 +207,44 @@ public class ActivityWorkflowBuilder
         TimeSpan timeout,
         Action<BranchBuilder> onTimeout)
     {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        return BuildReceiveOrTimeout(
+            $"receive_{messageType}_{suffix}", $"timeout_{suffix}",
+            messageType, correlationKey, onReply, timeout, onTimeout);
+    }
+
+    /// <summary>
+    /// <see cref="ReceiveOrTimeout(string,string,Action{BranchBuilder},TimeSpan,Action{BranchBuilder})"/>
+    /// with a caller-supplied <paramref name="id"/> seeding the synthetic transition ids, so a
+    /// serialized definition round-trips to the same net (stable ids for the event log / snapshots).
+    /// </summary>
+    public ActivityWorkflowBuilder ReceiveOrTimeout(
+        string id,
+        string messageType,
+        string correlationKey,
+        Action<BranchBuilder> onReply,
+        TimeSpan timeout,
+        Action<BranchBuilder> onTimeout)
+    {
+        var baseId = StableOr(id);
+        return BuildReceiveOrTimeout(
+            $"{baseId}_receive", $"{baseId}_timeout",
+            messageType, correlationKey, onReply, timeout, onTimeout);
+    }
+
+    private ActivityWorkflowBuilder BuildReceiveOrTimeout(
+        string msgId, string timedId,
+        string messageType, string correlationKey,
+        Action<BranchBuilder> onReply, TimeSpan timeout, Action<BranchBuilder> onTimeout)
+    {
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
         var input = _currentOutput;
-        var suffix = Guid.NewGuid().ToString("N")[..8];
 
         // Reply gate: a MessageTransition out of the shared entry place. The gate itself just
         // passes the token through (with the delivered payload folded in by the engine); the
         // reply work lives in the onReply branch.
-        var msgId = $"receive_{messageType}_{suffix}";
         var msgTransition = _net.AddTransition<MessageTransition>(msgId);
         msgTransition.MessageType = messageType;
         msgTransition.CorrelationKey = correlationKey;
@@ -194,7 +254,6 @@ public class ActivityWorkflowBuilder
         _net.AddArc<NormalArc>(msgTransition, replyStart);
 
         // Timeout gate: a TimedTransition out of the same place (free-choice XOR with the reply).
-        var timedId = $"timeout_{suffix}";
         var timedTransition = _net.AddTransition<TimedTransition>(timedId);
         timedTransition.Delay = timeout;
         _net.RegisterTransitionActivity(timedId, new PassthroughActivity(timedId));
@@ -231,11 +290,22 @@ public class ActivityWorkflowBuilder
     /// </summary>
     public ActivityWorkflowBuilder SubWorkflow(WorkflowNet childWorkflow, WorkflowEngine engine)
     {
+        var activity = new SubWorkflowActivity(childWorkflow, engine);
+        return BuildSubWorkflow($"{activity.Id}_sub_{Guid.NewGuid().ToString("N")[..8]}", activity);
+    }
+
+    /// <summary>
+    /// <see cref="SubWorkflow(WorkflowNet,WorkflowEngine)"/> with a caller-supplied
+    /// <paramref name="id"/> seeding the transition id, so a serialized definition round-trips to
+    /// the same net (stable id for the event log / snapshots).
+    /// </summary>
+    public ActivityWorkflowBuilder SubWorkflow(string id, WorkflowNet childWorkflow, WorkflowEngine engine)
+        => BuildSubWorkflow(StableOr(id), new SubWorkflowActivity(childWorkflow, engine));
+
+    private ActivityWorkflowBuilder BuildSubWorkflow(string transId, SubWorkflowActivity activity)
+    {
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
-
-        var activity = new SubWorkflowActivity(childWorkflow, engine);
-        var transId = $"{activity.Id}_sub_{Guid.NewGuid().ToString("N")[..8]}";
 
         var transition = _net.AddTransition<AutomaticTransition>(transId);
         _net.AddArc<NormalArc>(_currentOutput, transition);
@@ -268,11 +338,22 @@ public class ActivityWorkflowBuilder
     /// Parallel fork - multiple branches executing simultaneously
     /// </summary>
     public ActivityWorkflowBuilder Fork(Action<ForkBuilder> configure)
+        => ForkCore($"fork_{Guid.NewGuid().ToString("N")[..8]}", configure);
+
+    /// <summary>
+    /// <see cref="Fork(Action{ForkBuilder})"/> with a caller-supplied <paramref name="forkId"/>
+    /// seeding the synthetic split/branch/join ids, so a serialized definition round-trips to the
+    /// same net (stable ids for the event log / snapshots).
+    /// </summary>
+    public ActivityWorkflowBuilder Fork(string forkId, Action<ForkBuilder> configure)
+        => ForkCore(StableOr(forkId), configure);
+
+    private ActivityWorkflowBuilder ForkCore(string forkId, Action<ForkBuilder> configure)
     {
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
 
-        var forkBuilder = new ForkBuilder(this, _currentOutput);
+        var forkBuilder = new ForkBuilder(this, _currentOutput, forkId);
         configure(forkBuilder);
         _currentOutput = forkBuilder.Join();
 
@@ -317,10 +398,12 @@ public class ActivityWorkflowBuilder
         if (policy == null)
             throw new ArgumentNullException(nameof(policy));
 
-        var suffix = Guid.NewGuid().ToString("N")[..8];
+        // Stable in serialized mode (scopeId is caller-unique); GUID-suffixed for fluent reuse.
+        var enterId = StableOr($"{scopeId}_rp_enter");
+        var exitId = StableOr($"{scopeId}_rp_exit");
 
         // Entry marker transition: captures the rollback anchor when it fires.
-        var enterActivity = new RecoveryPointEnterActivity(scopeId, $"{scopeId}_rp_enter_{suffix}", policy);
+        var enterActivity = new RecoveryPointEnterActivity(scopeId, enterId, policy);
         var enterTransition = _net.AddTransition<AutomaticTransition>(enterActivity.Id);
         _net.RegisterTransitionActivity(enterActivity.Id, enterActivity);
         _net.AddArc<NormalArc>(_currentOutput, enterTransition);
@@ -334,7 +417,7 @@ public class ActivityWorkflowBuilder
         var scopeEnd = scope.GetOutput();
 
         // Exit marker transition: pops the frame on a clean exit.
-        var exitActivity = new RecoveryPointExitActivity(scopeId, $"{scopeId}_rp_exit_{suffix}");
+        var exitActivity = new RecoveryPointExitActivity(scopeId, exitId);
         var exitTransition = _net.AddTransition<AutomaticTransition>(exitActivity.Id);
         _net.RegisterTransitionActivity(exitActivity.Id, exitActivity);
         _net.AddArc<NormalArc>(scopeEnd, exitTransition);
@@ -621,12 +704,12 @@ public class ForkBuilder
     private readonly List<BranchBuilder> _branches = new();
     private readonly string _forkId;
 
-    public ForkBuilder(ActivityWorkflowBuilder parent, Place input)
+    public ForkBuilder(ActivityWorkflowBuilder parent, Place input, string forkId)
     {
         _parent = parent;
         _input = input;
-        _forkId = "fork_" + Guid.NewGuid().ToString("N").Substring(0, 8);
-        
+        _forkId = forkId;
+
         // Create AND-split routing activity
         _forkActivity = new AndSplitActivity(_forkId);
         _forkTransition = _parent.AddTransition(_forkId);
@@ -725,6 +808,15 @@ public class BranchBuilder
             messageType, correlationKey, onReply, timeout, onTimeout));
     }
 
+    /// <summary>Stable-id overload — see <see cref="ActivityWorkflowBuilder.ReceiveOrTimeout(string,string,string,Action{BranchBuilder},TimeSpan,Action{BranchBuilder})"/>.</summary>
+    public BranchBuilder ReceiveOrTimeout(
+        string id, string messageType, string correlationKey,
+        Action<BranchBuilder> onReply, TimeSpan timeout, Action<BranchBuilder> onTimeout)
+    {
+        return WithBranchContext(() => _parent.ReceiveOrTimeout(
+            id, messageType, correlationKey, onReply, timeout, onTimeout));
+    }
+
     /// <summary>
     /// Add a timed/delayed activity to this branch
     /// </summary>
@@ -747,6 +839,19 @@ public class BranchBuilder
     public BranchBuilder Fork(Action<ForkBuilder> configure)
     {
         return WithBranchContext(() => _parent.Fork(configure));
+    }
+
+    /// <summary>Stable-id overload — see <see cref="ActivityWorkflowBuilder.Fork(string,Action{ForkBuilder})"/>.</summary>
+    public BranchBuilder Fork(string forkId, Action<ForkBuilder> configure)
+    {
+        return WithBranchContext(() => _parent.Fork(forkId, configure));
+    }
+
+    /// <summary>Add a sub-workflow step within this branch (stable id) — see
+    /// <see cref="ActivityWorkflowBuilder.SubWorkflow(string,WorkflowNet,WorkflowEngine)"/>.</summary>
+    public BranchBuilder SubWorkflow(string id, WorkflowNet childWorkflow, WorkflowEngine engine)
+    {
+        return WithBranchContext(() => _parent.SubWorkflow(id, childWorkflow, engine));
     }
 
     /// <summary>

@@ -53,15 +53,15 @@ public class MessageWaitTimeoutTests
     private static readonly DateTimeOffset T0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private static (WorkflowEngine engine, FakeClock clock, InMemoryDeadlineStore deadlines,
-        InMemoryCorrelationStore correlations, InMemoryWorkflowEventStore events)
+        InMemoryCorrelationStore correlations, InMemoryWorkflowEventLog events)
         NewEngine()
     {
         var clock = new FakeClock(T0);
-        var events = new InMemoryWorkflowEventStore();
+        var events = new InMemoryWorkflowEventLog();
         var deadlines = new InMemoryDeadlineStore();
         var correlations = new InMemoryCorrelationStore();
         var engine = new WorkflowEngine(
-            eventStore: events,
+            eventLog: events,
             snapshotStore: new InMemorySnapshotStore(),
             correlationStore: correlations,
             deadlineStore: deadlines,
@@ -212,7 +212,7 @@ public class MessageWaitTimeoutTests
         var instance = engine.CreateInstance(wf);
         await engine.ExecuteToCompletion(instance);
 
-        var suspended = (await events.LoadAsync(instance.Id)).OfType<WorkflowSuspendedEvent>().ToList();
+        var suspended = (await events.ReadInstanceAsync(instance.Id)).OfType<WorkflowSuspendedEvent>().ToList();
         Assert.Equal(2, suspended.Count);
 
         var messageWait = Assert.Single(suspended, e => e.MessageType == "EmailReply");

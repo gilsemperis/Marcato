@@ -16,6 +16,12 @@ public class WorkflowNet : Marcato.PetriNet.PetriNet
     private readonly Dictionary<string, Activity> _transitionActivities = new();
 
     /// <summary>
+    /// Maps transition IDs to the static per-step config declared in the workflow definition.
+    /// Surfaced to the activity via <see cref="IActivityContext.Config"/>.
+    /// </summary>
+    private readonly Dictionary<string, IReadOnlyDictionary<string, object>> _transitionConfig = new();
+
+    /// <summary>
     /// Source place (unique start place)
     /// </summary>
     public SourcePlace? SourcePlace => Places.OfType<SourcePlace>().FirstOrDefault();
@@ -40,6 +46,23 @@ public class WorkflowNet : Marcato.PetriNet.PetriNet
     {
         _transitionActivities.TryGetValue(transitionId, out var activity);
         return activity;
+    }
+
+    /// <summary>
+    /// Register the static config for a transition (the step's <c>with:</c> block).
+    /// </summary>
+    public void RegisterTransitionConfig(string transitionId, IReadOnlyDictionary<string, object> config)
+    {
+        _transitionConfig[transitionId] = config;
+    }
+
+    /// <summary>
+    /// Get the static config associated with a transition, if any.
+    /// </summary>
+    public IReadOnlyDictionary<string, object>? GetTransitionConfig(string transitionId)
+    {
+        _transitionConfig.TryGetValue(transitionId, out var config);
+        return config;
     }
 
     /// <summary>

@@ -36,10 +36,12 @@ namespace Marcato.WorkflowNet;
 ///    AND-split/join, XOR-split/join, End.
 ///
 /// Event Sourcing:
-/// The engine publishes a WorkflowEvent for every lifecycle change through IWorkflowEventStore.
+/// The engine publishes a WorkflowEvent for every lifecycle change through IWorkflowEventLog.
 /// The ordered event log is both the audit trail and the source of truth for recovery.
 /// A TransitionStarted event with no matching TransitionCompleted marks the crash point;
 /// because activities are idempotent the transition can be safely re-fired on restart.
+/// Streaming consumption (audit feeds, dashboards) is a separate IWorkflowEventStream concern;
+/// the engine doesn't need that interface and doesn't take it.
 ///
 /// Snapshots:
 /// ISnapshotPolicy controls when the engine captures a WorkflowSnapshot via ISnapshotStore.
@@ -49,7 +51,7 @@ namespace Marcato.WorkflowNet;
 public class WorkflowEngine
 {
     private readonly IServiceProvider _serviceProvider;
-    private readonly IWorkflowEventStore _eventStore;
+    private readonly IWorkflowEventLog _log;
     private readonly ISnapshotStore _snapshotStore;
     private readonly ISnapshotPolicy _snapshotPolicy;
     private readonly ICorrelationStore _correlationStore;
@@ -64,7 +66,7 @@ public class WorkflowEngine
 
     public WorkflowEngine(
         IServiceProvider? serviceProvider = null,
-        IWorkflowEventStore? eventStore = null,
+        IWorkflowEventLog? eventLog = null,
         ISnapshotStore? snapshotStore = null,
         ISnapshotPolicy? snapshotPolicy = null,
         ICorrelationStore? correlationStore = null,
@@ -72,7 +74,7 @@ public class WorkflowEngine
         TimeProvider? timeProvider = null)
     {
         _serviceProvider = serviceProvider ?? new DefaultServiceProvider();
-        _eventStore = eventStore ?? NullWorkflowEventStore.Instance;
+        _log = eventLog ?? NullWorkflowEventLog.Instance;
         _snapshotStore = snapshotStore ?? NullSnapshotStore.Instance;
         _snapshotPolicy = snapshotPolicy ?? NeverSnapshotPolicy.Instance;
         _correlationStore = correlationStore ?? NullCorrelationStore.Instance;
@@ -134,7 +136,7 @@ public class WorkflowEngine
                 ? new Dictionary<string, object>(initialData)
                 : new Dictionary<string, object>()
         };
-        _ = _eventStore.AppendAsync(startEvent);
+        _ = _log.AppendAsync(startEvent);
 
         return instance;
     }
@@ -416,7 +418,8 @@ public class WorkflowEngine
             instance.Workflow.Name,
             instance.Variables,
             _serviceProvider,
-            activityLogger);
+            activityLogger,
+            instance.Workflow.GetTransitionConfig(transition.Id));
 
         var tokenAdapter = new TokenAdapter(inputToken);
 
@@ -654,7 +657,7 @@ public class WorkflowEngine
     /// <returns>True if a scope was rolled back and resumed (keep stepping); false if terminal.</returns>
     private async Task<bool> RunRecoveryAsync(WorkflowInstance instance, WorkflowError error)
     {
-        var completedEvents = (await _eventStore.LoadAsync(instance.Id))
+        var completedEvents = (await _log.ReadInstanceAsync(instance.Id))
             .OfType<TransitionCompletedEvent>()
             .ToList();
 
@@ -700,7 +703,8 @@ public class WorkflowEngine
 
                 var activityLogger = _loggerFactory.CreateLogger(activity!.ActivityType);
                 var context = new ActivityContext(
-                    instance.Id, instance.Workflow.Name, instance.Variables, _serviceProvider, activityLogger);
+                    instance.Id, instance.Workflow.Name, instance.Variables, _serviceProvider, activityLogger,
+                    instance.Workflow.GetTransitionConfig(done.TransitionId));
 
                 try
                 {
@@ -831,9 +835,7 @@ public class WorkflowEngine
     /// </summary>
     private async Task ParkInstanceAsync(WorkflowInstance instance, List<Transition> waits)
     {
-        // Snapshot unconditionally — the in-memory object may be discarded after this returns.
-        var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence);
-        await _snapshotStore.SaveAsync(snapshot);
+        var openWaits = new List<SnapshotWait>(waits.Count);
 
         foreach (var wait in waits)
         {
@@ -854,6 +856,15 @@ public class WorkflowEngine
                 Deadline = due
             });
 
+            // Carry the same registrations into the snapshot so they can be rehydrated on restart.
+            openWaits.Add(new SnapshotWait
+            {
+                TransitionId = wait.Id,
+                MessageType = awaited?.MessageType ?? string.Empty,
+                CorrelationValue = awaited?.CorrelationValue ?? string.Empty,
+                Deadline = due
+            });
+
             _logger.LogInformation(
                 "Workflow {InstanceId} parked on transition '{TransitionId}' " +
                 "(type={MessageType}, correlation={CorrelationValue}, deadline={Deadline})",
@@ -861,6 +872,12 @@ public class WorkflowEngine
         }
 
         instance.Status = WorkflowInstanceStatus.Waiting;
+
+        // Snapshot last, with status=Waiting and the open waits recorded — a complete,
+        // self-describing recovery point. The in-memory object may be discarded after this returns;
+        // the snapshot is what the correlation/deadline indexes are rebuilt from on restart.
+        var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence, openWaits);
+        await _snapshotStore.SaveAsync(snapshot);
     }
 
     /// <summary>
@@ -1170,7 +1187,7 @@ public class WorkflowEngine
     /// <summary>Append an event and record its assigned sequence number on the instance.</summary>
     private async Task AppendAsync(WorkflowInstance instance, WorkflowEvent evt)
     {
-        var seq = await _eventStore.AppendAsync(evt);
+        var seq = await _log.AppendAsync(evt);
         instance.RecordEventSequence(seq);
     }
 

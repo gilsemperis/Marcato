@@ -15,6 +15,7 @@ failure handling.
 - **Snapshot Persistence**: Pluggable `ISnapshotStore` + `ISnapshotPolicy`; combine with event replay for crash recovery
 - **Compensation**: Override `Activity.Compensate()` to undo side effects; the engine replays the log in reverse on failure
 - **Recovery Scopes**: `RecoveryPoint` wraps a workflow section with rollback-to-savepoint and configurable resume policy
+- **Repeat (While Loop)**: Conditional iteration with a guard evaluated before each pass; body executes zero or more times
 - **Forward Cancellation**: Reset arcs drain in-flight tokens and route to an alternate path (timeouts, races, external signals)
 - **WF-net Semantics**: Based on van der Aalst's workflow-nets theory — structural soundness, single source/sink, strong connectivity
 
@@ -129,6 +130,31 @@ All branches fire concurrently in a single engine step; the join waits for all.
     .Else(branch => branch.Activity(new ApproveOrder()))
 )
 ```
+
+### Repeat (While Loop)
+
+The guard is evaluated **before** each pass. If the condition is false on entry the body is
+skipped entirely (zero iterations). The loop back-edge feeds into the same guard check, so
+token data updated inside the body is visible to the next condition evaluation.
+
+```csharp
+.Activity(new InitializeCounterActivity(initialValue: 0))
+.Repeat("retry-loop", loop => loop
+    .While(
+        ctx => ctx.TryGetValue("attempts", out var n)
+            && (int)n < maxAttempts
+            && !ctx.TryGetValue("succeeded", out var ok)
+            || !(bool)ok,
+        body => body
+            .Activity(new AttemptPaymentActivity())
+            .Activity(new IncrementAttemptsActivity())
+    )
+)
+.Activity(new NotifyResultActivity())
+```
+
+`Repeat` composes freely with `Fork`, `Decision`, and other `Repeat` blocks — loops can be
+nested, placed inside decision branches, or run in parallel fork branches.
 
 ## Execution Log
 
@@ -346,6 +372,7 @@ Marcato/
 │       ├── WorkflowError.cs             # WorkflowError record; ActivityFailureException
 │       ├── RecoveryPoint.cs             # RecoveryPoint SESE scope internals
 │       ├── RecoveryPolicy.cs            # Resume policy (backoff, isRetryable)
+│       ├── RepeatBuilder.cs             # While-loop repeat construct
 │       ├── Snapshots.cs                 # ISnapshotStore, ISnapshotPolicy, WorkflowSnapshot
 │       └── IWorkflowEventStore.cs       # IWorkflowEventStore + built-in implementations
 ├── tests/
@@ -354,6 +381,7 @@ Marcato/
 │       ├── WorkflowEngineTests.cs       # Execution and restart scenarios
 │       ├── CompensationTests.cs         # Activity.Compensate + total-abort paths
 │       ├── RecoveryPointTests.cs        # RecoveryPoint scopes and RecoveryPolicy
+│       ├── RepeatWorkflowBuilderTests.cs # Repeat/while-loop iteration
 │       ├── ResetArcTests.cs             # Forward cancellation via reset arcs
 │       └── ConcurrencyTests.cs          # Fork/join and maximal concurrent step
 ├── docs/

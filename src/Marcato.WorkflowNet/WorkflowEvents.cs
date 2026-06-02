@@ -1,14 +1,38 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Marcato.WorkflowNet;
 
 /// <summary>
 /// Base record for all workflow execution events.
-/// Events are published by WorkflowEngine and consumed by IWorkflowEventStore implementations.
+/// Events are published by WorkflowEngine and consumed by IWorkflowEventLog implementations.
 /// The ordered sequence of events for an instance is the authoritative audit trail and
 /// the source of truth for recovery — replaying completed events reconstructs the marking.
+///
+/// The [JsonPolymorphic] / [JsonDerivedType] registration lets a durable event store
+/// (e.g. <c>PostgresWorkflowEventLog</c>) serialize the concrete event type into a single
+/// <c>event_json</c> column and reconstruct it on load. The <c>$kind</c> discriminator stays
+/// human-readable in Postgres rows for ops/inspection. Adding a new event subtype is a
+/// two-line change: declare the record and register it here.
 /// </summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "$kind")]
+[JsonDerivedType(typeof(WorkflowStartedEvent),         "workflow-started")]
+[JsonDerivedType(typeof(WorkflowCompletedEvent),       "workflow-completed")]
+[JsonDerivedType(typeof(WorkflowFailedEvent),          "workflow-failed")]
+[JsonDerivedType(typeof(TransitionStartedEvent),       "transition-started")]
+[JsonDerivedType(typeof(TransitionCompletedEvent),     "transition-completed")]
+[JsonDerivedType(typeof(TransitionFailedEvent),        "transition-failed")]
+[JsonDerivedType(typeof(CompensationStartedEvent),     "compensation-started")]
+[JsonDerivedType(typeof(CompensatedEvent),             "compensated")]
+[JsonDerivedType(typeof(CompensationFailedEvent),      "compensation-failed")]
+[JsonDerivedType(typeof(RecoveryPointEnteredEvent),    "recovery-point-entered")]
+[JsonDerivedType(typeof(RecoveryPointExitedEvent),     "recovery-point-exited")]
+[JsonDerivedType(typeof(RecoveryPointRolledBackEvent), "recovery-point-rolled-back")]
+[JsonDerivedType(typeof(RecoveryPointEscalatedEvent),  "recovery-point-escalated")]
+[JsonDerivedType(typeof(WorkflowSuspendedEvent),       "workflow-suspended")]
+[JsonDerivedType(typeof(WorkflowResumedEvent),         "workflow-resumed")]
+[JsonDerivedType(typeof(WaitTimedOutEvent),            "wait-timed-out")]
 public abstract record WorkflowEvent
 {
     public required string WorkflowInstanceId { get; init; }

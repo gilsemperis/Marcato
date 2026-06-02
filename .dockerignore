@@ -1,0 +1,15 @@
+# Keep host build artifacts out of Docker build contexts. Copying local bin/obj
+# into the image clobbers the in-container restore output — e.g. a Windows-restored
+# project.assets.json points at 'C:\...\NuGetFallbackFolder', which doesn't exist in
+# the Linux SDK image and breaks 'dotnet publish --no-restore'.
+**/bin/
+**/obj/
+
+# Local NuGet feed output (regenerated as needed; not consumed by sample images).
+nuget-local/
+
+# VCS + IDE noise
+.git/
+.vs/
+.vscode/
+*.user

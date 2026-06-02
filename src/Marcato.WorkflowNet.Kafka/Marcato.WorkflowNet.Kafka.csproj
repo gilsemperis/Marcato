@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <PackageId>Marcato.WorkflowNet.Kafka</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Gil Kirkpatrick</Authors>
+    <Description>Kafka adapter for Marcato workflows: inbound bridge that dispatches messages to engine.Resume by (topic, messageType, correlationValue), outbound publisher activities can inject, and a deadline poller for timed waits.</Description>
+    <PackageTags>workflow petri-net wf-net kafka messaging</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Marcato.WorkflowNet\Marcato.WorkflowNet.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" Version="2.14.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.8" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.8" />
+  </ItemGroup>
+
+</Project>

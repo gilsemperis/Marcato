@@ -88,11 +88,11 @@ public class MessageWaitTests
     [Fact]
     public async Task Park_SetsWaitingStatus_And_Registers_Correlation()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var snapshotStore = new InMemorySnapshotStore();
         var correlationStore = new InMemoryCorrelationStore();
         var engine = new WorkflowEngine(
-            eventStore: eventStore,
+            eventLog: eventStore,
             snapshotStore: snapshotStore,
             correlationStore: correlationStore);
 
@@ -108,7 +108,7 @@ public class MessageWaitTests
         Assert.Equal(instance.Id, resolvedId);
 
         // The event log should contain a WorkflowSuspendedEvent.
-        var events = await eventStore.LoadAsync(instance.Id);
+        var events = await eventStore.ReadInstanceAsync(instance.Id);
         var suspended = events.OfType<WorkflowSuspendedEvent>().SingleOrDefault();
         Assert.NotNull(suspended);
         Assert.Equal("EmailReply", suspended.MessageType);
@@ -118,11 +118,11 @@ public class MessageWaitTests
     [Fact]
     public async Task Resume_Fires_MessageTransition_And_Completes_Workflow()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var snapshotStore = new InMemorySnapshotStore();
         var correlationStore = new InMemoryCorrelationStore();
         var engine = new WorkflowEngine(
-            eventStore: eventStore,
+            eventLog: eventStore,
             snapshotStore: snapshotStore,
             correlationStore: correlationStore);
 
@@ -143,7 +143,7 @@ public class MessageWaitTests
         Assert.Equal("Yes, I agree.", capture.Captured["replyBody"]);
 
         // Event log has WorkflowResumedEvent and WorkflowCompletedEvent.
-        var events = await eventStore.LoadAsync(resumed.Id);
+        var events = await eventStore.ReadInstanceAsync(resumed.Id);
         Assert.Contains(events, e => e is WorkflowResumedEvent r
             && r.MessageType == "EmailReply" && r.CorrelationValue == "ref-001");
         Assert.Contains(events, e => e is WorkflowCompletedEvent);
@@ -152,11 +152,11 @@ public class MessageWaitTests
     [Fact]
     public async Task Resume_Payload_Is_Merged_With_Existing_Token_Data()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var snapshotStore = new InMemorySnapshotStore();
         var correlationStore = new InMemoryCorrelationStore();
         var engine = new WorkflowEngine(
-            eventStore: eventStore,
+            eventLog: eventStore,
             snapshotStore: snapshotStore,
             correlationStore: correlationStore);
 
@@ -204,9 +204,9 @@ public class MessageWaitTests
     public async Task Duplicate_Resume_Returns_Null_And_Does_Not_Double_Fire()
     {
         var correlationStore = new InMemoryCorrelationStore();
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var engine = new WorkflowEngine(
-            eventStore: eventStore,
+            eventLog: eventStore,
             snapshotStore: new InMemorySnapshotStore(),
             correlationStore: correlationStore);
 
@@ -229,7 +229,7 @@ public class MessageWaitTests
         Assert.Equal("first", capture.Captured["replyBody"]);
 
         // Only one WorkflowResumedEvent in the log.
-        var events = await eventStore.LoadAsync(instance.Id);
+        var events = await eventStore.ReadInstanceAsync(instance.Id);
         Assert.Single(events.OfType<WorkflowResumedEvent>());
     }
 
@@ -297,7 +297,7 @@ public class MessageWaitTests
     [Fact]
     public async Task Workflow_Steps_Past_Non_Message_Transitions_Before_Parking()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var correlationStore = new InMemoryCorrelationStore();
         var preCapture = new CapturingActivity("before-wait");
         var postCapture = new CapturingActivity("after-wait");
@@ -309,7 +309,7 @@ public class MessageWaitTests
             .Build();
 
         var engine = new WorkflowEngine(
-            eventStore: eventStore,
+            eventLog: eventStore,
             snapshotStore: new InMemorySnapshotStore(),
             correlationStore: correlationStore);
 
@@ -333,9 +333,9 @@ public class MessageWaitTests
     [Fact]
     public async Task WorkflowSuspendedEvent_Captures_Transition_And_MessageType()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var engine = new WorkflowEngine(
-            eventStore: eventStore,
+            eventLog: eventStore,
             snapshotStore: new InMemorySnapshotStore(),
             correlationStore: new InMemoryCorrelationStore());
 
@@ -345,7 +345,7 @@ public class MessageWaitTests
         var instance = engine.CreateInstance(wf);
         await engine.ExecuteToCompletion(instance);
 
-        var events = await eventStore.LoadAsync(instance.Id);
+        var events = await eventStore.ReadInstanceAsync(instance.Id);
         var suspended = events.OfType<WorkflowSuspendedEvent>().Single();
 
         Assert.Equal("ShippingConfirmation", suspended.MessageType);
@@ -360,7 +360,7 @@ public class MessageWaitTests
     {
         // Simulates a process restart: the original engine is discarded and a new one
         // is constructed over the same durable stores.
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var snapshotStore = new InMemorySnapshotStore();
         var correlationStore = new InMemoryCorrelationStore();
 
@@ -368,14 +368,14 @@ public class MessageWaitTests
 
         // Original engine parks the instance.
         var engine1 = new WorkflowEngine(
-            eventStore: eventStore, snapshotStore: snapshotStore, correlationStore: correlationStore);
+            eventLog: eventStore, snapshotStore: snapshotStore, correlationStore: correlationStore);
         var instance = engine1.CreateInstance(wf);
         await engine1.ExecuteToCompletion(instance);
         Assert.Equal(WorkflowInstanceStatus.Waiting, instance.Status);
 
         // New engine over the same stores — simulates restart.
         var engine2 = new WorkflowEngine(
-            eventStore: eventStore, snapshotStore: snapshotStore, correlationStore: correlationStore);
+            eventLog: eventStore, snapshotStore: snapshotStore, correlationStore: correlationStore);
 
         var resumed = await engine2.Resume(wf, "EmailReply", "persist-ref",
             payload: new Dictionary<string, object> { ["fromRestart"] = true });

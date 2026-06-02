@@ -94,8 +94,8 @@ static async Task RunScenario(
     var serviceProvider = new ScenarioServiceProvider(loggerFactory);
 
     var workflow = BuildWorkflow(riskLevel, mfaApproveOn);
-    var eventStore = new InMemoryWorkflowEventStore();
-    var engine = new WorkflowEngine(serviceProvider: serviceProvider, eventStore: eventStore);
+    var eventStore = new InMemoryWorkflowEventLog();
+    var engine = new WorkflowEngine(serviceProvider: serviceProvider, eventLog: eventStore);
     var instanceId = request["transactionId"].ToString()!;
     var instance = engine.CreateInstance(workflow, instanceId, request);
 
@@ -131,7 +131,7 @@ static WorkflowNet BuildWorkflow(RiskLevel level, int mfaApproveOn)
 
 static string BuildOutcomeLine(
     Marcato.WorkflowNet.WorkflowInstance instance,
-    InMemoryWorkflowEventStore eventStore,
+    InMemoryWorkflowEventLog eventStore,
     string instanceId)
 {
     // An unhandled activity exception now ends in Compensated / CompensationFailed (the engine
@@ -141,7 +141,7 @@ static string BuildOutcomeLine(
         or Marcato.WorkflowNet.WorkflowInstanceStatus.CompensationFailed)
         return $"Result: FAILED ({instance.Status}) — {instance.Error?.Message}";
 
-    var events = eventStore.LoadAsync(instanceId).GetAwaiter().GetResult();
+    var events = eventStore.ReadInstanceAsync(instanceId).GetAwaiter().GetResult();
     var transitions = events.OfType<Marcato.WorkflowNet.TransitionCompletedEvent>().ToList();
 
     var finalOutput = transitions
@@ -160,9 +160,9 @@ static string BuildOutcomeLine(
     return                                           "Result: UNKNOWN";
 }
 
-static int CountSteps(InMemoryWorkflowEventStore store, string instanceId)
+static int CountSteps(InMemoryWorkflowEventLog store, string instanceId)
 {
-    var events = store.LoadAsync(instanceId).GetAwaiter().GetResult();
+    var events = store.ReadInstanceAsync(instanceId).GetAwaiter().GetResult();
     return events.OfType<Marcato.WorkflowNet.TransitionCompletedEvent>().Count();
 }
 

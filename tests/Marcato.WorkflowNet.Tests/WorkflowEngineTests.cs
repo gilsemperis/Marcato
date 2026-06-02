@@ -83,10 +83,10 @@ public class ConditionalActivity : Activity
 /// </summary>
 public class WorkflowEngineTests
 {
-    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventLog Store) CreateEngine()
     {
-        var store = new InMemoryWorkflowEventStore();
-        return (new WorkflowEngine(eventStore: store), store);
+        var store = new InMemoryWorkflowEventLog();
+        return (new WorkflowEngine(eventLog: store), store);
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public class WorkflowEngineTests
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
         completed.IsComplete.Should().BeTrue();
 
-        var events = await store.LoadAsync("seq-001");
+        var events = await store.ReadInstanceAsync("seq-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().Contain(e => e.ActivityId == "step-1");
         transitions.Should().Contain(e => e.ActivityId == "step-2");
@@ -187,7 +187,7 @@ public class WorkflowEngineTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("data-flow-001");
+        var events = await store.ReadInstanceAsync("data-flow-001");
         events.OfType<TransitionCompletedEvent>()
             .Count(e => e.ActivityType == nameof(IncrementCounterActivity))
             .Should().Be(3);
@@ -216,7 +216,7 @@ public class WorkflowEngineTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("decision-001");
+        var events = await store.ReadInstanceAsync("decision-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().Contain(e => e.ActivityId == "validate");
         transitions.Should().Contain(e => e.ActivityId == "process-valid");
@@ -244,7 +244,7 @@ public class WorkflowEngineTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("fork-001");
+        var events = await store.ReadInstanceAsync("fork-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().Contain(e => e.ActivityId == "parallel-1");
         transitions.Should().Contain(e => e.ActivityId == "parallel-2");
@@ -270,7 +270,7 @@ public class WorkflowEngineTests
         var instance = engine.CreateInstance(workflow, "events-001");
         await engine.ExecuteToCompletion(instance);
 
-        var events = await store.LoadAsync("events-001");
+        var events = await store.ReadInstanceAsync("events-001");
         events.Should().NotBeEmpty();
         events.Should().AllSatisfy(e => e.Timestamp.Should().BeAfter(DateTime.MinValue));
         events.OfType<TransitionCompletedEvent>()
@@ -324,7 +324,7 @@ public class WorkflowEngineTests
 
         completed.Id.Should().Be(instanceId);
 
-        var events = await store.LoadAsync(instanceId);
+        var events = await store.ReadInstanceAsync(instanceId);
         events.Should().NotBeEmpty();
         events.Should().AllSatisfy(e => e.WorkflowInstanceId.Should().Be(instanceId));
     }
@@ -377,7 +377,7 @@ public class WorkflowEngineTests
         completed.Status.Should().Be(WorkflowInstanceStatus.Failed);
         completed.Error.Should().NotBeNull();
 
-        var events = await store.LoadAsync("error-001");
+        var events = await store.ReadInstanceAsync("error-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().Contain(e => e.ActivityId == "before-error");
         events.OfType<TransitionFailedEvent>().Should().NotBeEmpty();
@@ -391,18 +391,18 @@ public class WorkflowEngineTests
     [Fact]
     public async Task Engine_Should_PublishEventsToEventStore()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
 
         var workflow = new ActivityWorkflowBuilder("event-store-test")
             .Activity(new LogActivity("step-1"))
             .Activity(new LogActivity("step-2"))
             .Build();
 
-        var engine = new WorkflowEngine(eventStore: eventStore);
+        var engine = new WorkflowEngine(eventLog: eventStore);
         var instance = engine.CreateInstance(workflow, "event-store-001");
         await engine.ExecuteToCompletion(instance);
 
-        var events = await eventStore.LoadAsync("event-store-001");
+        var events = await eventStore.ReadInstanceAsync("event-store-001");
 
         events.Should().ContainSingle(e => e is WorkflowStartedEvent);
         events.Should().ContainSingle(e => e is WorkflowCompletedEvent);
@@ -422,17 +422,17 @@ public class WorkflowEngineTests
     [Fact]
     public async Task Engine_Should_PublishTransitionFailedEvent_OnActivityException()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
 
         var workflow = new ActivityWorkflowBuilder("failure-event-test")
             .Activity(new FailingActivity())
             .Build();
 
-        var engine = new WorkflowEngine(eventStore: eventStore);
+        var engine = new WorkflowEngine(eventLog: eventStore);
         var instance = engine.CreateInstance(workflow, "failure-event-001");
         await engine.ExecuteToCompletion(instance);
 
-        var events = await eventStore.LoadAsync("failure-event-001");
+        var events = await eventStore.ReadInstanceAsync("failure-event-001");
         events.Should().ContainSingle(e => e is TransitionFailedEvent);
         events.Should().NotContain(e => e is TransitionCompletedEvent);
     }
@@ -449,7 +449,7 @@ public class WorkflowEngineTests
             .Build();
 
         var engine = new WorkflowEngine(
-            eventStore: new InMemoryWorkflowEventStore(),
+            eventLog: new InMemoryWorkflowEventLog(),
             snapshotStore: snapshotStore,
             snapshotPolicy: new EveryNStepsSnapshotPolicy(2));
 

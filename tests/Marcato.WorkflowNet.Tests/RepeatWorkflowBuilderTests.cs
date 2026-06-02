@@ -10,10 +10,10 @@ namespace Marcato.WorkflowNet.Tests;
 /// </summary>
 public class RepeatWorkflowBuilderTests
 {
-    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventLog Store) CreateEngine()
     {
-        var store = new InMemoryWorkflowEventStore();
-        return (new WorkflowEngine(eventStore: store), store);
+        var store = new InMemoryWorkflowEventLog();
+        return (new WorkflowEngine(eventLog: store), store);
     }
 
     #region Basic Iteration Tests
@@ -42,7 +42,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("repeat-001");
+        var events = await store.ReadInstanceAsync("repeat-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
 
         transitions.Count(e => e.ActivityId == "loop-iteration").Should().Be(3);
@@ -74,7 +74,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("zero-repeat-001");
+        var events = await store.ReadInstanceAsync("zero-repeat-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().NotContain(e => e.ActivityId == "should-not-run");
         transitions.Should().Contain(e => e.ActivityId == "after-loop");
@@ -104,7 +104,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("data-repeat-001");
+        var events = await store.ReadInstanceAsync("data-repeat-001");
         events.OfType<TransitionCompletedEvent>()
             .Count(e => e.ActivityId == "add-10")
             .Should().Be(3);
@@ -148,7 +148,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("decision-repeat-001");
+        var events = await store.ReadInstanceAsync("decision-repeat-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().Contain(e => e.ActivityId == "enter-loop-branch");
         transitions.Should().Contain(e => e.ActivityId == "loop-body");
@@ -196,7 +196,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("decision-repeat-else-001");
+        var events = await store.ReadInstanceAsync("decision-repeat-else-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Should().NotContain(e => e.ActivityId == "enter-loop-branch");
         transitions.Should().NotContain(e => e.ActivityId == "loop-body");
@@ -238,7 +238,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("iterate-decision-001");
+        var events = await store.ReadInstanceAsync("iterate-decision-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Count(e => e.ActivityId == "iteration-start").Should().Be(3);
         transitions.Count(e => e.ActivityId == "counter-is-one").Should().Be(1);
@@ -278,7 +278,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("iterate-fork-001");
+        var events = await store.ReadInstanceAsync("iterate-fork-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Count(e => e.ActivityId == "parallel-task-a").Should().Be(2);
         transitions.Count(e => e.ActivityId == "parallel-task-b").Should().Be(2);
@@ -337,7 +337,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("fork-iterate-001");
+        var events = await store.ReadInstanceAsync("fork-iterate-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Count(e => e.ActivityId == "branch-a-iteration").Should().Be(2);
         transitions.Count(e => e.ActivityId == "branch-b-iteration").Should().Be(3);
@@ -386,7 +386,7 @@ public class RepeatWorkflowBuilderTests
 
         completed.Status.Should().Be(WorkflowInstanceStatus.Completed);
 
-        var events = await store.LoadAsync("nested-iterate-001");
+        var events = await store.ReadInstanceAsync("nested-iterate-001");
         var transitions = events.OfType<TransitionCompletedEvent>().ToList();
         transitions.Count(e => e.ActivityId == "outer-iteration").Should().Be(2);
         transitions.Count(e => e.ActivityId == "inner-iteration").Should().Be(6);

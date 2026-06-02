@@ -76,10 +76,10 @@ file class BadCompensatorActivity : Activity
 
 public class CompensationTests
 {
-    private static (WorkflowEngine Engine, InMemoryWorkflowEventStore Store) CreateEngine()
+    private static (WorkflowEngine Engine, InMemoryWorkflowEventLog Store) CreateEngine()
     {
-        var store = new InMemoryWorkflowEventStore();
-        return (new WorkflowEngine(eventStore: store), store);
+        var store = new InMemoryWorkflowEventLog();
+        return (new WorkflowEngine(eventLog: store), store);
     }
 
     [Fact]
@@ -128,7 +128,7 @@ public class CompensationTests
 
         done.Status.Should().Be(WorkflowInstanceStatus.Failed);
 
-        var events = await store.LoadAsync("abort-noop-1");
+        var events = await store.ReadInstanceAsync("abort-noop-1");
         events.Should().NotContain(e => e is CompensationStartedEvent);
         events.Should().ContainSingle(e => e is WorkflowFailedEvent);
     }
@@ -157,7 +157,7 @@ public class CompensationTests
         done.Status.Should().Be(WorkflowInstanceStatus.Compensated);
         compensated.Should().Equal("A");
 
-        var events = await store.LoadAsync("abort-mixed-1");
+        var events = await store.ReadInstanceAsync("abort-mixed-1");
         events.OfType<CompensatedEvent>().Should().ContainSingle(e => e.ActivityId == "A");
         events.OfType<CompensatedEvent>().Should().NotContain(e => e.ActivityId == "plain");
     }
@@ -237,7 +237,7 @@ public class CompensationTests
 
         compensated.Should().Equal("B"); // halted before reaching A
 
-        var events = await store.LoadAsync("comp-fail-1");
+        var events = await store.ReadInstanceAsync("comp-fail-1");
         events.Should().ContainSingle(e => e is CompensationFailedEvent);
         events.OfType<CompensatedEvent>().Should().NotContain(e => e.ActivityId == "A");
     }
@@ -285,7 +285,7 @@ public class CompensationTests
         var instance = engine.CreateInstance(workflow, "seq-001");
         await engine.ExecuteToCompletion(instance);
 
-        var events = await store.LoadAsync("seq-001");
+        var events = await store.ReadInstanceAsync("seq-001");
         var maxSeq = events.Max(e => e.SequenceNumber);
 
         instance.LastEventSequence.Should().Be(maxSeq).And.BeGreaterThan(0);

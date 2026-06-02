@@ -124,16 +124,16 @@ public class PackageSmokeTests
     [Fact]
     public async Task Package_EventStore_PublishesEvents()
     {
-        var eventStore = new InMemoryWorkflowEventStore();
+        var eventStore = new InMemoryWorkflowEventLog();
         var workflow = new ActivityWorkflowBuilder("smoke-events")
             .Activity(new StepActivity("step"))
             .Build();
 
-        var engine = new WorkflowEngine(eventStore: eventStore);
+        var engine = new WorkflowEngine(eventLog: eventStore);
         var instance = engine.CreateInstance(workflow, "smoke-events-001");
         await engine.ExecuteToCompletion(instance);
 
-        var events = await eventStore.LoadAsync("smoke-events-001");
+        var events = await eventStore.ReadInstanceAsync("smoke-events-001");
         events.Should().ContainSingle(e => e is WorkflowStartedEvent);
         events.Should().ContainSingle(e => e is WorkflowCompletedEvent);
         events.OfType<TransitionCompletedEvent>().Should().NotBeEmpty();
