@@ -9,11 +9,11 @@ namespace PaymentRiskAssessment;
 /// variables, no manual "which services have responded" tracking, no nested
 /// callbacks. The Petri net engine handles all synchronization automatically.
 ///
-/// Execution model (current engine fires one transition per step):
-///   The fork branches execute sequentially within each engine step.
-///   Replacing StepInstance with a concurrent variant that fires all enabled
-///   transitions in parallel via Task.WhenAll would give true I/O concurrency
-///   with no changes to this workflow definition.
+/// Execution model:
+///   The engine fires all enabled transitions in a step concurrently (StepInstance
+///   reserves every eligible transition, then awaits them together via Task.WhenAll),
+///   so the fork branches run in parallel and their I/O genuinely overlaps — no changes
+///   to this workflow definition required.
 /// </summary>
 public class PaymentRiskWorkflow(
     IFraudDetectionService     fraudService,
