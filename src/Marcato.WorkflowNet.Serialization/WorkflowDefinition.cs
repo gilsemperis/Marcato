@@ -84,8 +84,11 @@ public sealed class StepDefinition
     // --- decision / fork fields ----------------------------------------------------------------
 
     /// <summary>
-    /// Decision: conditional branches, evaluated in order (first-match wins). Fork: the parallel
-    /// branches (their <see cref="BranchDefinition.When"/> is unused).
+    /// Decision: conditional branches in declaration order. Routing is first-match-wins — the token
+    /// goes to the first branch whose <see cref="BranchDefinition.When"/> is true (and to
+    /// <see cref="Else"/> if none match). Guards need not be mutually exclusive; if more than one is
+    /// true at runtime the engine still takes only the first but logs a not-mutually-exclusive
+    /// warning. Fork: the parallel branches (their <see cref="BranchDefinition.When"/> is unused).
     /// </summary>
     public List<BranchDefinition> Branches { get; set; } = new();
 

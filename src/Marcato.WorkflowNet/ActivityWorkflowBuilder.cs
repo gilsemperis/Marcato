@@ -621,20 +621,38 @@ public class DecisionBuilder
         _input = input;
         _decisionId = decisionId;
         
-        // Create XOR-split routing activity
-        _splitActivity = new XorSplitActivity(_decisionId + "_split");
+        // Create XOR-split routing activity (carries the decision id so it can name itself in the
+        // not-mutually-exclusive warning).
+        _splitActivity = new XorSplitActivity(_decisionId + "_split", _decisionId);
         _decisionTransition = _parent.AddTransition(_splitActivity.Id);
         _parent.RegisterTransitionActivity(_splitActivity.Id, _splitActivity);
         _parent.AddArc<NormalArc>(_input, _decisionTransition);
     }
 
     /// <summary>
-    /// Add a then/when branch with condition
+    /// Add a then/when branch with condition. Branches are first-match-wins: a token is routed to
+    /// this branch only if no <em>earlier</em> branch's condition matched, so overlapping guards
+    /// resolve by declaration order rather than fanning the token down several branches. (If more
+    /// than one branch's raw condition is true at runtime the split logs a not-mutually-exclusive
+    /// warning — see <see cref="XorSplitActivity"/>.)
     /// </summary>
     public DecisionBuilder Then(Func<IDictionary<string, object>, bool> condition, Action<BranchBuilder> configure)
     {
+        // First-match-wins: exclude every earlier branch's guard. The exclusion is evaluated first,
+        // so once an earlier branch matches this branch short-circuits without re-checking its own
+        // condition. The union of all branch arc-guards telescopes to OR(raw conditions), so the
+        // else guard (!any raw condition) stays correct.
+        var priorGuards = _branches.Select(b => b.Condition).ToArray();
+        Func<IDictionary<string, object>, bool> arcGuard =
+            priorGuards.Length == 0
+                ? condition
+                : ctx => !priorGuards.Any(g => g(ctx)) && condition(ctx);
+
         var branchStart = _parent.AddPlace(_decisionId + "_branch_" + _branches.Count);
-        _parent.AddArcWithGuard(_decisionTransition, branchStart, condition);
+        _parent.AddArcWithGuard(_decisionTransition, branchStart, arcGuard);
+
+        // Give the split the raw (un-excluded) guard so it can detect and warn on overlap.
+        _splitActivity.AddBranchGuard(condition);
 
         var branch = new BranchBuilder(_parent, branchStart);
         configure(branch);
