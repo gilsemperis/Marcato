@@ -1,0 +1,49 @@
+# Serialized (authoring) form of WeekendPlannerWorkflow.Build().
+# The fluent sample builds the fork dynamically (one branch per candidate city); a serialized
+# definition fixes the candidate set, so this file uses the Mediterranean shortlist. The per-city
+# value rides in each step's `with:` config — to run from YAML, FetchForecastActivity reads
+# context.Config["city"] instead of a constructor argument, and RankDestinationsActivity reads
+# context.Config["cities"]. Register the four activity names in an ActivityRegistry to load.
+name: weekend-getaway
+version: 1
+steps:
+
+  # Fan out: one real Open-Meteo forecast call per candidate, all in flight at once.
+  - fork: gather-forecasts
+    branches:
+      - do:
+          - activity: FetchForecastActivity
+            name: forecast-lisbon
+            with:
+              city: Lisbon
+      - do:
+          - activity: FetchForecastActivity
+            name: forecast-palermo
+            with:
+              city: Palermo
+      - do:
+          - activity: FetchForecastActivity
+            name: forecast-athens
+            with:
+              city: Athens
+
+  # Join point: every forecast is in. Rank them and pick a front-runner.
+  - activity: RankDestinationsActivity
+    name: rank-destinations
+    with:
+      cities:
+        - Lisbon
+        - Palermo
+        - Athens
+
+  # Decide: is the best option actually worth the trip?
+  - decision: go-or-stay
+    branches:
+      - when: '(double)data["recommendedScore"] >= 12.0'
+        do:
+          - activity: RecommendTripActivity
+            name: recommend-trip
+    else:
+      do:
+        - activity: SuggestStayHomeActivity
+          name: suggest-stay-home

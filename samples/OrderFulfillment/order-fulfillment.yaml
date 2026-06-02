@@ -1,0 +1,18 @@
+# Serialized (authoring) form of OrderFulfillmentWorkflow.Build().
+# Load with WorkflowDefinitionLoader once each activity name below is registered in an
+# ActivityRegistry (Register<ValidateOrderActivity>(), ...). A plain six-step linear flow.
+name: order-fulfillment
+version: 1
+steps:
+  - activity: ValidateOrderActivity
+    name: validate-order
+  - activity: ReserveInventoryActivity
+    name: reserve-inventory
+  - activity: ProcessPaymentActivity
+    name: process-payment
+  - activity: PackageItemsActivity
+    name: package-items
+  - activity: ShipOrderActivity
+    name: ship-order
+  - activity: SendConfirmationActivity
+    name: send-confirmation
