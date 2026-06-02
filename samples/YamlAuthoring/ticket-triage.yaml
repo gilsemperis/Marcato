@@ -1,0 +1,47 @@
+# Support-ticket triage — defined entirely in YAML, loaded at runtime.
+#
+# Every `activity:` value below is a key the host registered in its ActivityRegistry allow-list
+# (here, the activity class names). Every `with:` block becomes that step's IActivityContext.Config.
+# Edit this file — reorder steps, change a queue, add a branch — and re-run; no recompile.
+name: ticket-triage
+version: 1
+steps:
+  - activity: LogActivity
+    name: received
+    with:
+      message: "Ticket received — triaging"
+
+  # Route on token data supplied when the instance is created (priority + tier).
+  - decision: route
+    branches:
+      - when: '(string)data["priority"] == "high" && (string)data["tier"] == "gold"'
+        do:
+          - activity: AssignActivity
+            name: assign-premium
+            with:
+              queue: premium
+      # Branches are first-match-wins, so order matters: a gold+high ticket already matched the
+      # branch above and never reaches here. The guard is kept disjoint anyway (tier != "gold") so
+      # the split never logs a "not mutually exclusive" warning.
+      - when: '(string)data["priority"] == "high" && (string)data["tier"] != "gold"'
+        do:
+          - activity: AssignActivity
+            name: assign-priority
+            with:
+              queue: priority
+    else:
+      do:
+        - activity: AssignActivity
+          name: assign-standard
+          with:
+            queue: standard
+
+  - activity: NotifyActivity
+    name: notify
+    with:
+      channel: email
+
+  - activity: LogActivity
+    name: done
+    with:
+      message: "Triage complete"
