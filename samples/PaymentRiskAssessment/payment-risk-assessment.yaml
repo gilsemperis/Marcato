@@ -1,0 +1,71 @@
+# Serialized (authoring) form of PaymentRiskWorkflow.Build().
+# These activities take host-injected services, so register them with factories, e.g.
+#   registry.Register("FraudDetectionActivity", () => new FraudDetectionActivity(fraudService));
+# ExecuteTransactionActivity appears three times under distinct step names (names are the
+# transition ids and must be unique across the whole definition).
+name: payment-risk-assessment
+version: 1
+steps:
+
+  # Phase 1 — fan out four independent risk checks in parallel.
+  - fork: risk-checks
+    branches:
+      - do:
+          - activity: FraudDetectionActivity
+            name: fraud-detection
+      - do:
+          - activity: BehavioralAnalyticsActivity
+            name: behavioral-analytics
+      - do:
+          - activity: DeviceFingerprintActivity
+            name: device-fingerprint
+      - do:
+          - activity: GeolocationActivity
+            name: geolocation
+
+  # Phase 2 — blend the four signals into one composite score + level.
+  - activity: AggregateRiskScoreActivity
+    name: aggregate-risk
+
+  # Phase 3 — route by composite risk level (first match wins; else = low risk).
+  - decision: risk-routing
+    branches:
+      - when: '(string)data["riskLevel"] == "High"'
+        do:
+          - activity: InitiateMfaChallengeActivity
+            name: initiate-mfa
+          - repeat: await-mfa
+            while: '(string)data["mfaStatus"] == "Pending" && (int)data["mfaPollAttempts"] < 3'
+            do:
+              - activity: PollMfaResponseActivity
+                name: poll-mfa
+          - decision: mfa-outcome
+            branches:
+              - when: '(string)data["mfaStatus"] == "Approved"'
+                do:
+                  - activity: ExecuteTransactionActivity
+                    name: execute-mfa-approved
+            else:
+              do:
+                - activity: DeclineTransactionActivity
+                  name: decline-transaction
+      - when: '(string)data["riskLevel"] == "Medium"'
+        do:
+          - activity: ExecuteTransactionActivity
+            name: execute-medium
+          - activity: QueueAsyncReviewActivity
+            name: queue-async-review
+    else:
+      do:
+        - activity: ExecuteTransactionActivity
+          name: execute-low
+
+  # Phase 4 — post-transaction housekeeping in parallel.
+  - fork: post-transaction
+    branches:
+      - do:
+          - activity: UpdateRiskModelActivity
+            name: update-risk-model
+      - do:
+          - activity: SendNotificationActivity
+            name: send-notification

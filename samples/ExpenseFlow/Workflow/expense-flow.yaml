@@ -1,0 +1,45 @@
+# Serialized (authoring) form of ExpenseFlowWorkflow.Build().
+# Register each activity name in an ActivityRegistry before loading. The receive step needs no
+# engine (only subWorkflow steps do); message/timeout durations use the unit suffix grammar.
+name: expense-flow
+version: 1
+steps:
+  - activity: ValidateExpenseActivity
+    name: validate-expense
+
+  - decision: amount-check
+    branches:
+      # Over the manager-review threshold ($500): request review, then race the reply vs a timeout.
+      - when: '(decimal)data["amount"] > 500'
+        do:
+          - activity: PublishManagerReviewRequestActivity
+            name: publish-manager-review-request
+
+          - receive: manager-review
+            messageType: manager-decision
+            correlationKey: instanceId
+            timeout: 60s            # demo default (EXPENSEFLOW_MANAGER_TIMEOUT_SECONDS); production SLA ~48h
+            onReply:
+              do:
+                - decision: manager-routing
+                  branches:
+                    - when: '(string)data["decision"] == "approve"'
+                      do:
+                        - activity: SendToFinanceActivity
+                          name: send-to-finance
+                  else:
+                    do:
+                      - activity: RecordRejectionActivity
+                        name: record-rejection
+            onTimeout:
+              do:
+                - activity: EscalateToVpActivity
+                  name: escalate-to-vp
+    # Under the threshold: auto-approve.
+    else:
+      do:
+        - activity: AutoApproveActivity
+          name: auto-approve
+
+  - activity: PublishOutcomeActivity
+    name: publish-outcome
