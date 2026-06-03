@@ -1,16 +1,26 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- net9.0 build is what loads into the admin's pwsh (PowerShell 7.5 runs on .NET 9);
+         net10.0 build is for the rest of the solution. -->
+    <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Copy resolved NuGet assemblies (e.g. Microsoft.Extensions.Logging.Abstractions) to the
+         output so the module's resolver can supply deps pwsh doesn't already provide. The PowerShell
+         SDK otherwise marks them host-provided and omits them. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Marcato.WorkflowNet\Marcato.WorkflowNet.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
+  <!-- Match the PowerShell SDK to the target runtime (and to the host pwsh version for net9). -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
+    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.5.4" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
     <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.2" />
   </ItemGroup>
 

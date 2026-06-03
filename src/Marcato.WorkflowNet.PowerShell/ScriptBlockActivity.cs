@@ -45,7 +45,7 @@ public sealed class ScriptBlockActivity : Activity
         ps.RunspacePool = _pool.Pool;
         // Bind the token data to a $data parameter so the script reads inputs explicitly — captured
         // closures don't transfer across runspaces, so inputs must arrive this way, not by ambient state.
-        ps.AddScript("param($data)\n" + _script).AddParameter("data", ToHashtable(incomingToken.Data));
+        ps.AddScript("param($data)\n" + _script).AddParameter("data", PsInterop.ToHashtable(incomingToken.Data));
 
         PSDataCollection<PSObject> output;
         try
@@ -68,19 +68,9 @@ public sealed class ScriptBlockActivity : Activity
         foreach (var obj in output)
             if (obj?.BaseObject is IDictionary dict)
                 foreach (DictionaryEntry entry in dict)
-                    if (Unwrap(entry.Value) is { } value)
+                    if (PsInterop.Unwrap(entry.Value) is { } value)
                         result.SetValue(entry.Key?.ToString() ?? string.Empty, value);
 
         return result;
     }
-
-    private static Hashtable ToHashtable(IDictionary<string, object> data)
-    {
-        var ht = new Hashtable();
-        foreach (var kvp in data) ht[kvp.Key] = kvp.Value;
-        return ht;
-    }
-
-    // PowerShell wraps values in PSObject; store the underlying CLR value on the token.
-    private static object? Unwrap(object? value) => value is PSObject pso ? pso.BaseObject : value;
 }
