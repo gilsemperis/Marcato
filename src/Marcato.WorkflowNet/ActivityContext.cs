@@ -14,7 +14,7 @@ public class ActivityContext : IActivityContext
 
     public string? WorkflowName { get; init; }
 
-    public IDictionary<string, object> WorkflowVariables { get; init; }
+    public IReadOnlyDictionary<string, object> WorkflowVariables { get; init; }
 
     public IServiceProvider ServiceProvider { get; init; }
 
@@ -28,7 +28,7 @@ public class ActivityContext : IActivityContext
     public ActivityContext(
         string workflowInstanceId,
         string? workflowName,
-        IDictionary<string, object> workflowVariables,
+        IReadOnlyDictionary<string, object> workflowVariables,
         IServiceProvider serviceProvider,
         ILogger logger,
         IReadOnlyDictionary<string, object>? config = null)
