@@ -7,8 +7,9 @@ namespace Marcato.WorkflowNet.PowerShell;
 /// <summary>Shared marshaling between token data and PowerShell.</summary>
 internal static class PsInterop
 {
-    /// <summary>Token data → a <c>$data</c> hashtable for a script/guard.</summary>
-    public static Hashtable ToHashtable(IDictionary<string, object> data)
+    /// <summary>Key/value pairs → a hashtable for injection as a PowerShell variable. Accepts any
+    /// dictionary shape (token data, read-only Config, instance Variables).</summary>
+    public static Hashtable ToHashtable(IEnumerable<KeyValuePair<string, object>> data)
     {
         var ht = new Hashtable();
         foreach (var kvp in data) ht[kvp.Key] = kvp.Value;

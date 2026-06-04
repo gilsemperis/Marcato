@@ -106,9 +106,16 @@ function Invoke-Workflow {
 
 function Step {
     param([Parameter(Mandatory, Position = 0)][string]$Name,
-          [Parameter(Mandatory, Position = 1)][scriptblock]$Script)
+          [Parameter(Mandatory, Position = 1)][scriptblock]$Script,
+          [hashtable]$With)
     $sink = $global:MarcatoSinks.Peek()
-    $activity = [Marcato.WorkflowNet.PowerShell.ScriptBlockActivity]::new($Name, $Script.ToString(), $global:MarcatoPool)
+    $config = $null
+    if ($With) {
+        $config = [System.Collections.Generic.Dictionary[string, object]]::new()
+        foreach ($k in $With.Keys) { $config[$k] = $With[$k] }
+    }
+    $activity = [Marcato.WorkflowNet.PowerShell.ScriptBlockActivity]::new(
+        $Name, $Script.ToString(), $global:MarcatoPool, $config)
     [void]$sink.Activity($activity)
 }
 

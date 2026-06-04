@@ -72,6 +72,30 @@ public class ScriptBlockActivityTests : IDisposable
     }
 
     [Fact]
+    public async Task Script_SeesCuratedContext_InstanceId_Config_Variables()
+    {
+        var net = new ActivityWorkflowBuilder("ctx")
+            .Activity(new ScriptBlockActivity(
+                "emit",
+                "@{ id = $instanceId; wf = $workflowName; t = $config['threshold']; dc = $workflowVariables['datacenter'] }",
+                _pool,
+                new Dictionary<string, object> { ["threshold"] = 80 }))
+            .Build();
+
+        var log = new InMemoryWorkflowEventLog();
+        var engine = new WorkflowEngine(eventLog: log);
+        var instance = engine.CreateInstance(net, "ctx-1",
+            new Dictionary<string, object> { ["datacenter"] = "dc-east-1" });
+        await engine.ExecuteToCompletion(instance);
+
+        var final = FinalToken(await log.ReadInstanceAsync("ctx-1"));
+        final["id"].Should().Be("ctx-1");
+        final["wf"].Should().Be("ctx");
+        Convert.ToInt32(final["t"]).Should().Be(80);
+        final["dc"].Should().Be("dc-east-1");
+    }
+
+    [Fact]
     public void Guard_EvaluatesPowerShellCondition()
     {
         var guard = PowerShellGuard.Compile("$data['status'] -eq 'alert'", _pool);
