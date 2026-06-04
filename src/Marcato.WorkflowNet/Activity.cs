@@ -13,7 +13,14 @@ public interface IActivityContext
 {
     string WorkflowInstanceId { get; }
     string? WorkflowName { get; }
-    IDictionary<string, object> WorkflowVariables { get; }
+
+    /// <summary>
+    /// The instance's variables — its initialization parameters, fixed for the run. Read-only: an
+    /// activity reads them but cannot mutate them. The token (<see cref="IToken.Data"/>) is the
+    /// sanctioned dataflow between steps; variables are not a side channel, which also avoids races
+    /// when parallel fork branches run concurrently.
+    /// </summary>
+    IReadOnlyDictionary<string, object> WorkflowVariables { get; }
     IServiceProvider ServiceProvider { get; }
     ILogger Logger { get; }
 

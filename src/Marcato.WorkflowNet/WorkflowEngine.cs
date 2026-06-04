@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -416,7 +417,7 @@ public class WorkflowEngine
         var context = new ActivityContext(
             instance.Id,
             instance.Workflow.Name,
-            instance.Variables,
+            new ReadOnlyDictionary<string, object>(instance.Variables),
             _serviceProvider,
             activityLogger,
             instance.Workflow.GetTransitionConfig(transition.Id));
@@ -703,8 +704,8 @@ public class WorkflowEngine
 
                 var activityLogger = _loggerFactory.CreateLogger(activity!.ActivityType);
                 var context = new ActivityContext(
-                    instance.Id, instance.Workflow.Name, instance.Variables, _serviceProvider, activityLogger,
-                    instance.Workflow.GetTransitionConfig(done.TransitionId));
+                    instance.Id, instance.Workflow.Name, new ReadOnlyDictionary<string, object>(instance.Variables),
+                    _serviceProvider, activityLogger, instance.Workflow.GetTransitionConfig(done.TransitionId));
 
                 try
                 {
