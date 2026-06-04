@@ -26,8 +26,8 @@ function Import-MarcatoAssemblies {
     # Load the build matching this pwsh's runtime (PowerShell 7.5 = net9.0, etc.).
     $tfm = "net$([System.Environment]::Version.Major).0"
     $candidates = @(
-        (Join-Path $PSScriptRoot 'lib'),
-        (Join-Path $PSScriptRoot "..\bin\Debug\$tfm"),
+        (Join-Path $PSScriptRoot "lib/$tfm"),                # packaged module (pack-module.ps1)
+        (Join-Path $PSScriptRoot "..\bin\Debug\$tfm"),       # dev build
         (Join-Path $PSScriptRoot "..\bin\Release\$tfm")
     )
     $dir = $candidates | Where-Object { Test-Path (Join-Path $_ 'Marcato.WorkflowNet.PowerShell.dll') } | Select-Object -First 1
@@ -60,6 +60,24 @@ Import-MarcatoAssemblies
 # is safe; Invoke-Workflow clears it in finally.
 
 function Invoke-Workflow {
+    <#
+    .SYNOPSIS
+        Builds and runs a Marcato workflow defined in PowerShell; returns the final token.
+    .DESCRIPTION
+        Evaluates the definition scriptblock (Step/Fork/Branch/Decision/When/Otherwise), builds the
+        net, runs it to completion on an in-memory engine, and returns the final merged token as a
+        PSCustomObject. Fork branches run concurrently on a runspace pool.
+    .PARAMETER Definition
+        The workflow body — a scriptblock of DSL keywords.
+    .PARAMETER InputData
+        Initial token data / instance variables (steps see these as $data and $workflowVariables).
+    .PARAMETER MaxConcurrency
+        Maximum parallel runspaces. Defaults to the processor count.
+    .PARAMETER Name
+        Workflow name, used for the net and step correlation.
+    .EXAMPLE
+        Invoke-Workflow { Fork { Branch { Step a { @{ x = 1 } } } Branch { Step b { @{ y = 2 } } } } }
+    #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, Position = 0)][scriptblock]$Definition,
@@ -105,6 +123,21 @@ function Invoke-Workflow {
 }
 
 function Step {
+    <#
+    .SYNOPSIS
+        Adds a workflow step whose body is a PowerShell script.
+    .DESCRIPTION
+        The script receives $data (token), $config (the -With block), $workflowVariables, $instanceId
+        and $workflowName. Emit a hashtable to merge its entries onto the token.
+    .PARAMETER Name
+        Unique step name (becomes the transition id).
+    .PARAMETER Script
+        The step body.
+    .PARAMETER With
+        Static per-step configuration, surfaced to the script as $config.
+    .EXAMPLE
+        Step deploy -With @{ target = 'web01' } { Restart-Service -Name $config['target'] }
+    #>
     param([Parameter(Mandatory, Position = 0)][string]$Name,
           [Parameter(Mandatory, Position = 1)][scriptblock]$Script,
           [hashtable]$With)
@@ -120,6 +153,12 @@ function Step {
 }
 
 function Fork {
+    <#
+    .SYNOPSIS
+        Runs its Branch blocks in parallel (AND-split / join). Use inside a workflow definition.
+    .EXAMPLE
+        Fork { Branch { Step a { ... } } Branch { Step b { ... } } }
+    #>
     param([Parameter(Mandatory, Position = 0)][scriptblock]$Body)
     $sink = $global:MarcatoSinks.Peek()
     [Action[Marcato.WorkflowNet.ForkBuilder]]$action = {
@@ -131,6 +170,10 @@ function Fork {
 }
 
 function Branch {
+    <#
+    .SYNOPSIS
+        One parallel branch of a Fork. Use only inside a Fork block.
+    #>
     param([Parameter(Mandatory, Position = 0)][scriptblock]$Body)
     $fb = $global:MarcatoSinks.Peek()
     [Action[Marcato.WorkflowNet.BranchBuilder]]$action = {
@@ -142,6 +185,12 @@ function Branch {
 }
 
 function Decision {
+    <#
+    .SYNOPSIS
+        Conditional routing (XOR). Contains When blocks plus an optional Otherwise; first match wins.
+    .EXAMPLE
+        Decision route { When { $data['ok'] } { Step yes { ... } } Otherwise { Step no { ... } } }
+    #>
     param([Parameter(Mandatory, Position = 0)][string]$Name,
           [Parameter(Mandatory, Position = 1)][scriptblock]$Body)
     $sink = $global:MarcatoSinks.Peek()
@@ -154,6 +203,14 @@ function Decision {
 }
 
 function When {
+    <#
+    .SYNOPSIS
+        A guarded branch of a Decision: run the body when the condition is true. Use inside Decision.
+    .PARAMETER Condition
+        A PowerShell condition over $data, e.g. { $data['status'] -eq 'alert' }.
+    .PARAMETER Body
+        Steps to run when the condition matches.
+    #>
     param([Parameter(Mandatory, Position = 0)][scriptblock]$Condition,
           [Parameter(Mandatory, Position = 1)][scriptblock]$Body)
     $db = $global:MarcatoSinks.Peek()
@@ -167,6 +224,10 @@ function When {
 }
 
 function Otherwise {
+    <#
+    .SYNOPSIS
+        The fallback branch of a Decision, taken when no When matched. Use inside Decision.
+    #>
     param([Parameter(Mandatory, Position = 0)][scriptblock]$Body)
     $db = $global:MarcatoSinks.Peek()
     [Action[Marcato.WorkflowNet.BranchBuilder]]$action = {

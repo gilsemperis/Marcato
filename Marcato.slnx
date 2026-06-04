@@ -5,11 +5,13 @@
     <Project Path="src/Marcato.WorkflowNet.Serialization/Marcato.WorkflowNet.Serialization.csproj" />
     <Project Path="src/Marcato.WorkflowNet.Postgres/Marcato.WorkflowNet.Postgres.csproj" />
     <Project Path="src/Marcato.WorkflowNet.Kafka/Marcato.WorkflowNet.Kafka.csproj" />
+    <Project Path="src/Marcato.WorkflowNet.PowerShell/Marcato.WorkflowNet.PowerShell.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Marcato.PetriNet.Tests/Marcato.PetriNet.Tests.csproj" />
     <Project Path="tests/Marcato.WorkflowNet.Tests/Marcato.WorkflowNet.Tests.csproj" />
     <Project Path="tests/Marcato.WorkflowNet.Postgres.Tests/Marcato.WorkflowNet.Postgres.Tests.csproj" />
+    <Project Path="tests/Marcato.WorkflowNet.PowerShell.Tests/Marcato.WorkflowNet.PowerShell.Tests.csproj" />
   </Folder>
   <Folder Name="/samples/ExpenseFlow/">
     <Project Path="samples/ExpenseFlow/Workflow/ExpenseFlow.Workflow.csproj" />
