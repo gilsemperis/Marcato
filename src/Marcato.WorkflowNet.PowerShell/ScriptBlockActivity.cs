@@ -64,6 +64,14 @@ public sealed class ScriptBlockActivity : Activity
             .AddParameter("instanceId", context.WorkflowInstanceId)
             .AddParameter("workflowName", context.WorkflowName);
 
+        // Honor cancellation (per-step timeout or host cancellation): stop the running pipeline,
+        // which interrupts the script at the next command boundary and returns the runspace to the
+        // pool instead of leaving it busy until the script finishes on its own.
+        using var cancelReg = context.CancellationToken.Register(() =>
+        {
+            try { ps.Stop(); } catch { /* already stopping/disposed */ }
+        });
+
         PSDataCollection<PSObject> output;
         try
         {
@@ -71,6 +79,8 @@ public sealed class ScriptBlockActivity : Activity
         }
         catch (Exception ex)
         {
+            // If we were cancelled, surface that as cancellation (ps.Stop threw PipelineStopped).
+            context.CancellationToken.ThrowIfCancellationRequested();
             throw new InvalidOperationException($"Script step '{Id}' threw: {ex.Message}", ex);
         }
 

@@ -103,4 +103,26 @@ public class ScriptBlockActivityTests : IDisposable
         guard(new Dictionary<string, object> { ["status"] = "alert" }).Should().BeTrue();
         guard(new Dictionary<string, object> { ["status"] = "ok" }).Should().BeFalse();
     }
+
+    [Fact]
+    public async Task ScriptStep_RespectsTimeout_AndStopsPromptly()
+    {
+        var net = new ActivityWorkflowBuilder("ps-timeout")
+            .Activity(new ScriptBlockActivity("slow", "Start-Sleep -Seconds 30; @{ done = $true }", _pool),
+                      TimeSpan.FromMilliseconds(400))
+            .Build();
+        var log = new InMemoryWorkflowEventLog();
+        var engine = new WorkflowEngine(eventLog: log);
+        var instance = engine.CreateInstance(net, "pst-1");
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await engine.ExecuteToCompletion(instance);
+        sw.Stop();
+
+        // PowerShell.Stop() interrupted Start-Sleep, so we return far sooner than 30s.
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+        instance.Status.Should().NotBe(WorkflowInstanceStatus.Completed);
+        (await log.ReadInstanceAsync("pst-1")).OfType<TransitionFailedEvent>()
+            .Should().Contain(e => e.ErrorType == nameof(TimeoutException));
+    }
 }

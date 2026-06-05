@@ -135,12 +135,18 @@ function Step {
         The step body.
     .PARAMETER With
         Static per-step configuration, surfaced to the script as $config.
+    .PARAMETER Timeout
+        Maximum run time for the step; the engine cancels it (PowerShell.Stop) and fails the step if
+        it runs longer.
     .EXAMPLE
-        Step deploy -With @{ target = 'web01' } { Restart-Service -Name $config['target'] }
+        Step deploy -With @{ target = 'web01' } -Timeout (New-TimeSpan -Seconds 30) {
+            Restart-Service -Name $config['target']
+        }
     #>
     param([Parameter(Mandatory, Position = 0)][string]$Name,
           [Parameter(Mandatory, Position = 1)][scriptblock]$Script,
-          [hashtable]$With)
+          [hashtable]$With,
+          [timespan]$Timeout)
     $sink = $global:MarcatoSinks.Peek()
     $config = $null
     if ($With) {
@@ -149,7 +155,12 @@ function Step {
     }
     $activity = [Marcato.WorkflowNet.PowerShell.ScriptBlockActivity]::new(
         $Name, $Script.ToString(), $global:MarcatoPool, $config)
-    [void]$sink.Activity($activity)
+    # Pass the timeout only when supplied (a bare [timespan] defaults to Zero).
+    if ($PSBoundParameters.ContainsKey('Timeout')) {
+        [void]$sink.Activity($activity, $Timeout)
+    } else {
+        [void]$sink.Activity($activity)
+    }
 }
 
 function Fork {
