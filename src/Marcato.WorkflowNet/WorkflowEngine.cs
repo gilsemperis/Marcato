@@ -146,7 +146,7 @@ public class WorkflowEngine
     /// Fire all currently-enabled transitions concurrently (one round of the Petri net step rule).
     /// Returns true if at least one transition fired, false if the workflow is complete or deadlocked.
     /// </summary>
-    public async Task<bool> StepInstance(WorkflowInstance instance)
+    public async Task<bool> StepInstance(WorkflowInstance instance, CancellationToken cancellationToken = default)
     {
         if (instance == null) throw new ArgumentNullException(nameof(instance));
 
@@ -208,7 +208,7 @@ public class WorkflowEngine
 
         // Execute all reserved transitions concurrently.
         // Each task publishes its own TransitionStarted/Completed/Failed events.
-        var tasks = reserved.Select(r => ExecuteReservedTransitionAsync(instance, r)).ToList();
+        var tasks = reserved.Select(r => ExecuteReservedTransitionAsync(instance, r, cancellationToken)).ToList();
         try
         {
             // Quiesce: Task.WhenAll completes only after every in-flight task in this step
@@ -217,6 +217,10 @@ public class WorkflowEngine
         }
         catch
         {
+            // Host/instance cancellation is a deliberate stop, not a recoverable failure — let it
+            // bubble out rather than routing it through compensation/recovery.
+            if (cancellationToken.IsCancellationRequested) throw;
+
             // Each failing activity task already published its TransitionFailedEvent and threw
             // an ActivityFailureException carrying the failing transition's identity.
             var firstEx = tasks
@@ -247,7 +251,8 @@ public class WorkflowEngine
     /// <summary>
     /// Run the workflow to completion (or failure), snapshotting according to policy.
     /// </summary>
-    public async Task<WorkflowInstance> ExecuteToCompletion(WorkflowInstance instance, int maxSteps = 1000)
+    public async Task<WorkflowInstance> ExecuteToCompletion(
+        WorkflowInstance instance, int maxSteps = 1000, CancellationToken cancellationToken = default)
     {
         if (instance == null) throw new ArgumentNullException(nameof(instance));
 
@@ -258,7 +263,8 @@ public class WorkflowEngine
                !instance.IsComplete &&
                instance.Status is WorkflowInstanceStatus.Pending or WorkflowInstanceStatus.Running)
         {
-            var stepped = await StepInstance(instance);
+            cancellationToken.ThrowIfCancellationRequested();
+            var stepped = await StepInstance(instance, cancellationToken);
             if (!stepped) break;
 
             roundsExecuted++;
@@ -405,13 +411,19 @@ public class WorkflowEngine
     /// Publishes TransitionStarted, then TransitionCompleted or TransitionFailed, and places
     /// output tokens in downstream places. Throws on activity failure so Task.WhenAll aggregates it.
     /// </summary>
-    private async Task ExecuteReservedTransitionAsync(WorkflowInstance instance, ReservedTransition reserved)
+    private async Task ExecuteReservedTransitionAsync(
+        WorkflowInstance instance, ReservedTransition reserved, CancellationToken cancellationToken)
     {
         var (transition, activity, _, mergedInputData) = reserved;
 
         var inputToken = new PetriNet.Token();
         foreach (var key in mergedInputData.Keys)
             inputToken.Data.SetValue(key, mergedInputData.GetValue<object>(key));
+
+        // Per-step cancellation scope: the host/instance token plus an optional per-step timeout.
+        var timeout = instance.Workflow.GetTransitionTimeout(transition.Id);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (timeout is { } limit) cts.CancelAfter(limit);
 
         var activityLogger = _loggerFactory.CreateLogger(activity.ActivityType);
         var context = new ActivityContext(
@@ -420,7 +432,8 @@ public class WorkflowEngine
             new ReadOnlyDictionary<string, object>(instance.Variables),
             _serviceProvider,
             activityLogger,
-            instance.Workflow.GetTransitionConfig(transition.Id));
+            instance.Workflow.GetTransitionConfig(transition.Id),
+            cts.Token);
 
         var tokenAdapter = new TokenAdapter(inputToken);
 
@@ -444,15 +457,24 @@ public class WorkflowEngine
         {
             // ===== ACTIVITY EXECUTION =====
             // Activities receive context and token as parameters — stateless, safe to run concurrently.
-            resultData = await activity.Execute(context, tokenAdapter)
+            // Run under cancellation so a per-step timeout (or host cancellation) stops us waiting and
+            // one non-returning activity can't wedge the whole step.
+            resultData = await InvokeWithCancellation(activity, context, tokenAdapter, cts.Token)
                 ?? throw new InvalidOperationException(
                     $"Activity '{activity.Id}' ({activity.ActivityType}) returned null from Execute(). " +
                     "Activities must return a non-null TokenData instance.");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Host/instance cancellation — not a step failure. Bubble out so the run stops.
+            throw;
+        }
         catch (Exception ex)
         {
             var duration = DateTime.UtcNow - startedAt;
-            _logger.LogError(ex, "Error executing transition {TransitionId}: {Message}", transition.Id, ex.Message);
+            var timedOut = ex is OperationCanceledException && cts.IsCancellationRequested;
+            var message = timedOut ? $"Activity timed out after {timeout}" : ex.Message;
+            _logger.LogError(ex, "Error executing transition {TransitionId}: {Message}", transition.Id, message);
 
             await AppendAsync(instance, new TransitionFailedEvent
             {
@@ -461,14 +483,15 @@ public class WorkflowEngine
                 TransitionId = transition.Id,
                 ActivityId = activity.Id,
                 ActivityType = activity.ActivityType,
-                ErrorMessage = ex.Message,
-                ErrorType = ex.GetType().Name,
+                ErrorMessage = message,
+                ErrorType = timedOut ? nameof(TimeoutException) : ex.GetType().Name,
                 Duration = duration
             });
 
-            // Wrap so the step handler can identify the failing transition and build a
-            // WorkflowError for compensation. The original exception is preserved as InnerException.
-            throw new ActivityFailureException(transition.Id, activity.Id, activity.ActivityType, ex);
+            // Wrap so the step handler can identify the failing transition and build a WorkflowError
+            // for compensation. A timeout is surfaced as a TimeoutException; the original is preserved.
+            var cause = timedOut ? new TimeoutException(message, ex) : ex;
+            throw new ActivityFailureException(transition.Id, activity.Id, activity.ActivityType, cause);
         }
 
         // ===== VAN DER AALST TRANSITION FIRING — token production =====
@@ -507,6 +530,29 @@ public class WorkflowEngine
         await HandleRecoveryPointMarkerAsync(instance, activity);
 
         _logger.LogDebug("Activity completed: {ActivityId}", activity.Id);
+    }
+
+    /// <summary>
+    /// Run an activity but stop waiting if <paramref name="ct"/> fires (per-step timeout or host
+    /// cancellation), so one non-returning activity can't wedge the whole step. If cancellation wins
+    /// the race the activity task is left to unwind on its own — cooperative cancellation is
+    /// best-effort, and well-behaved activities (e.g. ScriptBlockActivity calling PowerShell.Stop())
+    /// observe <see cref="IActivityContext.CancellationToken"/> and stop promptly.
+    /// </summary>
+    private static async Task<TokenData> InvokeWithCancellation(
+        Activity activity, IActivityContext context, IToken token, CancellationToken ct)
+    {
+        var exec = activity.Execute(context, token);
+
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (ct.Register(static s => ((TaskCompletionSource)s!).TrySetResult(), cancelled))
+        {
+            if (await Task.WhenAny(exec, cancelled.Task).ConfigureAwait(false) == exec)
+                return await exec.ConfigureAwait(false);   // completed or faulted on its own
+        }
+
+        ct.ThrowIfCancellationRequested();                 // cancellation/timeout won the race
+        return await exec.ConfigureAwait(false);           // not reached in practice
     }
 
     /// <summary>

@@ -22,6 +22,12 @@ public class WorkflowNet : Marcato.PetriNet.PetriNet
     private readonly Dictionary<string, IReadOnlyDictionary<string, object>> _transitionConfig = new();
 
     /// <summary>
+    /// Maps transition IDs to a per-step execution timeout. The engine cancels the activity (and
+    /// fails the step) if it runs longer than this.
+    /// </summary>
+    private readonly Dictionary<string, System.TimeSpan> _transitionTimeout = new();
+
+    /// <summary>
     /// Source place (unique start place)
     /// </summary>
     public SourcePlace? SourcePlace => Places.OfType<SourcePlace>().FirstOrDefault();
@@ -64,6 +70,16 @@ public class WorkflowNet : Marcato.PetriNet.PetriNet
         _transitionConfig.TryGetValue(transitionId, out var config);
         return config;
     }
+
+    /// <summary>Register a per-step execution timeout for a transition.</summary>
+    public void RegisterTransitionTimeout(string transitionId, System.TimeSpan timeout)
+    {
+        _transitionTimeout[transitionId] = timeout;
+    }
+
+    /// <summary>Get the execution timeout for a transition, or null if none was set.</summary>
+    public System.TimeSpan? GetTransitionTimeout(string transitionId)
+        => _transitionTimeout.TryGetValue(transitionId, out var timeout) ? timeout : null;
 
     /// <summary>
     /// Determine if this Petri net satisfies WF-net structural properties

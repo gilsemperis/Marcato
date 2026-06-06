@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using Marcato.PetriNet;
 
@@ -20,6 +21,8 @@ public class ActivityContext : IActivityContext
 
     public ILogger Logger { get; init; }
 
+    public CancellationToken CancellationToken { get; init; }
+
     public IReadOnlyDictionary<string, object> Config { get; init; }
 
     private static readonly IReadOnlyDictionary<string, object> EmptyConfig =
@@ -31,7 +34,8 @@ public class ActivityContext : IActivityContext
         IReadOnlyDictionary<string, object> workflowVariables,
         IServiceProvider serviceProvider,
         ILogger logger,
-        IReadOnlyDictionary<string, object>? config = null)
+        IReadOnlyDictionary<string, object>? config = null,
+        CancellationToken cancellationToken = default)
     {
         WorkflowInstanceId = workflowInstanceId ?? throw new ArgumentNullException(nameof(workflowInstanceId));
         WorkflowName = workflowName;
@@ -39,6 +43,7 @@ public class ActivityContext : IActivityContext
         ServiceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
         Logger = logger ?? throw new ArgumentNullException(nameof(logger));
         Config = config ?? EmptyConfig;
+        CancellationToken = cancellationToken;
     }
 }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Marcato.PetriNet;
@@ -23,6 +24,14 @@ public interface IActivityContext
     IReadOnlyDictionary<string, object> WorkflowVariables { get; }
     IServiceProvider ServiceProvider { get; }
     ILogger Logger { get; }
+
+    /// <summary>
+    /// Cancellation for this activity execution. Fires on a per-step timeout, on instance/host
+    /// cancellation passed to the engine, or on shutdown. Activities that do I/O should forward this
+    /// token to their async calls so the work can actually be stopped; cancellation is cooperative,
+    /// so uncooperative work (blocking calls, tight loops) is stopped only best-effort.
+    /// </summary>
+    CancellationToken CancellationToken { get; }
 
     /// <summary>
     /// Static per-step configuration declared in the workflow definition (the <c>with:</c> block

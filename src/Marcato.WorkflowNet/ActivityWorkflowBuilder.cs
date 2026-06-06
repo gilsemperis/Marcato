@@ -96,7 +96,16 @@ public class ActivityWorkflowBuilder
     /// <summary>
     /// Add a sequential activity
     /// </summary>
-    public ActivityWorkflowBuilder Activity(Activity activity)
+    public ActivityWorkflowBuilder Activity(Activity activity) => AddActivityStep(activity, null);
+
+    /// <summary>
+    /// Add a sequential activity with a per-step execution timeout. If the activity runs longer than
+    /// <paramref name="timeout"/> the engine cancels it (via <see cref="IActivityContext.CancellationToken"/>)
+    /// and fails the step.
+    /// </summary>
+    public ActivityWorkflowBuilder Activity(Activity activity, TimeSpan timeout) => AddActivityStep(activity, timeout);
+
+    private ActivityWorkflowBuilder AddActivityStep(Activity activity, TimeSpan? timeout)
     {
         if (_currentOutput == null)
             throw new InvalidOperationException("Must call Start() first");
@@ -111,6 +120,7 @@ public class ActivityWorkflowBuilder
 
         // Register the activity instance for this specific transition
         _net.RegisterTransitionActivity(transId, activity);
+        if (timeout is { } t) _net.RegisterTransitionTimeout(transId, t);
 
         _currentOutput = nextPlace;
         return this;
@@ -796,6 +806,12 @@ public class BranchBuilder
     public BranchBuilder Activity(Activity activity)
     {
         return WithBranchContext(() => _parent.Activity(activity));
+    }
+
+    /// <summary>Add an activity to this branch with a per-step execution timeout.</summary>
+    public BranchBuilder Activity(Activity activity, TimeSpan timeout)
+    {
+        return WithBranchContext(() => _parent.Activity(activity, timeout));
     }
 
     /// <summary>
