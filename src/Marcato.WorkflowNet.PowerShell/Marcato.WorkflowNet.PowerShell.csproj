@@ -6,14 +6,27 @@
     <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!-- Copy resolved NuGet assemblies (e.g. Microsoft.Extensions.Logging.Abstractions) to the
-         output so the module's resolver can supply deps pwsh doesn't already provide. The PowerShell
-         SDK otherwise marks them host-provided and omits them. -->
-    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+
+    <PackageId>Marcato.WorkflowNet.PowerShell</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Gil Kirkpatrick</Authors>
+    <Description>PowerShell hosting for Marcato workflows: run workflow steps as PowerShell scriptblocks on a shared runspace pool (so fork branches execute concurrently), plus a PowerShell DSL (Invoke-Workflow) for authoring.</Description>
+    <PackageTags>workflow petri-net wf-net powershell orchestration runspace</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/gilsemperis/Marcato</RepositoryUrl>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Marcato.WorkflowNet\Marcato.WorkflowNet.csproj" />
+  </ItemGroup>
+
+  <!-- The one runtime dependency pwsh does not already provide. Referenced directly (with a path
+       property) so the build can copy exactly this DLL — instead of CopyLocalLockFileAssemblies
+       dragging the whole PowerShell SDK into the output. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.0" GeneratePathProperty="true" />
   </ItemGroup>
 
   <!-- Match the PowerShell SDK to the target runtime (and to the host pwsh version for net9). -->
@@ -23,5 +36,13 @@
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
     <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.2" />
   </ItemGroup>
+
+  <!-- pwsh ships SMA but not Logging.Abstractions; copy just that DLL next to our assemblies so the
+       module's AssemblyLoadContext.Resolving handler can supply it when loaded into pwsh. -->
+  <!-- Condition skips the outer multi-target dispatch build, where TargetFramework/OutDir are unset. -->
+  <Target Name="CopyLoggingAbstractionsToOutput" AfterTargets="Build" Condition="'$(TargetFramework)' != ''">
+    <Copy SourceFiles="$(PkgMicrosoft_Extensions_Logging_Abstractions)\lib\net9.0\Microsoft.Extensions.Logging.Abstractions.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

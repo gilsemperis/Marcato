@@ -9,4 +9,13 @@
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()
+
+    PrivateData = @{
+        PSData = @{
+            Tags         = @('workflow', 'petri-net', 'orchestration', 'parallel', 'runspace')
+            LicenseUri   = 'https://github.com/gilsemperis/Marcato/blob/main/LICENSE'
+            ProjectUri   = 'https://github.com/gilsemperis/Marcato'
+            ReleaseNotes = 'Initial release: Invoke-Workflow DSL (Step/Fork/Branch/Decision/When/Otherwise) running PowerShell steps on a runspace pool, with concurrent fork branches.'
+        }
+    }
 }
