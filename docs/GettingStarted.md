@@ -306,6 +306,43 @@ if (instance.Status == WorkflowInstanceStatus.Failed)
 }
 ```
 
+## Cancellation & Suspension
+
+Marcato distinguishes three operations (full rationale in
+[CancellationDesign.md](CancellationDesign.md)):
+
+- **Cancel** — `engine.CancelAsync(instance, reason)` drains to a step boundary, compensates the
+  whole case in reverse, and ends in the terminal `Cancelled` status (`compensate: false` for a hard
+  kill with no undo). Raised mid-run with `RequestCancellation`, an in-flight AND-split drains first,
+  then both branches are compensated. Cancelling a finished instance is a no-op.
+- **Suspend** — `engine.SuspendAsync(instance)` drains to a boundary, snapshots a resumable
+  checkpoint, and sets `Suspended`. Resume with `RestartFromSnapshot` + `ExecuteToCompletion`.
+- **`CancelScope`** — modeled in the workflow: wrap a region so a correlated cancel message drains it
+  and routes to an `onCancel` branch.
+
+```csharp
+// Terminate and undo
+await engine.CancelAsync(instance, reason: "customer withdrew");   // => Cancelled
+
+// Pause and resume later
+await engine.SuspendAsync(instance);                                // => Suspended
+var snap    = await snapshotStore.LoadLatestAsync(instance.Id);
+var resumed = engine.RestartFromSnapshot(workflow, snap!);
+await engine.ExecuteToCompletion(resumed);
+
+// Modeled cancellation region
+var workflow = new ActivityWorkflowBuilder("booking")
+    .CancelScope("seat", cancelMessageType: "cancel-booking", correlationKey: "bookingId",
+        body:     b => b.Activity(new ReserveSeat())
+                        .MessageActivity(new AwaitPayment(), "paid", "bookingId"),
+        onCancel: c => c.Activity(new ReleaseSeat()))
+    .Activity(new Confirm())
+    .Build();
+```
+
+The `CancellationToken` on `ExecuteToCompletion` is the low-level interrupt (and per-step-timeout
+carrier), not the workflow-cancel API.
+
 ## Best Practices
 
 1. **Stateless activities** — never store per-execution state in fields; use the `context` and `incomingToken` parameters
