@@ -72,19 +72,19 @@ Console.WriteLine($"Status: {instance.Status}");
 Console.WriteLine($"Execution Log:\n{string.Join("\n", instance.ExecutionLog)}");
 ```
 
-### 4. Event Store (Audit Trail & Recovery)
+### 4. Event Log (Audit Trail & Recovery)
 
-Every lifecycle change is published as a structured event through `IWorkflowEventStore`.
+Every lifecycle change is published as a structured event through `IWorkflowEventLog`.
 The ordered event log is both the audit trail and the source of truth for recovery.
 
 ```csharp
-var eventStore = new InMemoryWorkflowEventStore();   // swap with KafkaWorkflowEventStore, etc.
+var eventLog = new InMemoryWorkflowEventLog();   // swap with PostgresWorkflowEventLog, etc.
 
-var engine = new WorkflowEngine(eventStore: eventStore);
+var engine = new WorkflowEngine(eventLog: eventLog);
 var instance = engine.CreateInstance(workflow, "order-001", initialData);
 await engine.ExecuteToCompletion(instance);
 
-var events = await eventStore.LoadAsync("order-001");
+var events = await eventLog.ReadInstanceAsync("order-001");
 // Events: WorkflowStartedEvent, TransitionStartedEvent, TransitionCompletedEvent, ..., WorkflowCompletedEvent
 ```
 
@@ -109,7 +109,7 @@ Snapshots capture the full runtime state (marking + variables) so recovery can s
 var snapshotStore = new InMemorySnapshotStore();   // swap with RedisSnapshotStore, etc.
 
 var engine = new WorkflowEngine(
-    eventStore: eventStore,
+    eventLog: eventLog,
     snapshotStore: snapshotStore,
     snapshotPolicy: new EveryNStepsSnapshotPolicy(10));  // snapshot every 10 steps
 
@@ -312,7 +312,7 @@ if (instance.Status == WorkflowInstanceStatus.Failed)
 2. **Own your keys** — each activity should set only the token data keys it produces; use `CopyData` to carry the rest forward unchanged
 3. **Idempotency** — design activities so re-running them on recovery produces the same result
 4. **Log meaningfully** — use `Log(context, message)` for execution tracing; messages appear in `instance.ExecutionLog` and in `TransitionCompletedEvent.OutputData`
-5. **Event store in production** — wire up a durable `IWorkflowEventStore` (Kafka, SQL) for audit and recovery; `InMemoryWorkflowEventStore` is for tests only
+5. **Event log in production** — wire up a durable `IWorkflowEventLog` (e.g. `PostgresWorkflowEventLog`) for audit and recovery; `InMemoryWorkflowEventLog` is for tests only
 6. **Snapshot policy** — choose `EveryNStepsSnapshotPolicy` for long-running workflows to bound recovery replay time
 
 ## Next Steps

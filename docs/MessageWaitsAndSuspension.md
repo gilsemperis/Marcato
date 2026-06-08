@@ -154,7 +154,7 @@ How the value comes back on a reply is the author's choice (not the engine's):
 Either way the engine only ever reads `token.Data[CorrelationKey]`; the choice lives in how the
 author populates that field and how the inbound handler extracts it before calling `Resume`.
 
-New store interface, mirroring `IWorkflowEventStore` / `ISnapshotStore`:
+New store interface, mirroring `IWorkflowEventLog` / `ISnapshotStore`:
 
 ```csharp
 public interface ICorrelationStore
@@ -254,7 +254,7 @@ park time, which in practice means it fires on the `ExpireWait`-triggered step.
    correlationValue)` via `AwaitedMessage`; reuse `TryReserveTransition` /
    `ExecuteReservedTransitionAsync` with the delivered payload staged as a pending message.
 5. **`ICorrelationStore`** + `InMemoryCorrelationStore` + `NullCorrelationStore` — new file,
-   mirroring `IWorkflowEventStore.cs`.
+   mirroring `IWorkflowEventLog.cs`.
 6. **Events** — `WorkflowSuspendedEvent`, `WorkflowResumedEvent`, and (Phase 2) `WaitTimedOutEvent`
    in [WorkflowEvents.cs](../src/Marcato.WorkflowNet/WorkflowEvents.cs).
 7. **Builder** (Phase 3) — a `ReceiveOrTimeout(messageType, correlationKey, onMessage, timeout,

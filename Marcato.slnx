@@ -13,6 +13,13 @@
     <Project Path="tests/Marcato.WorkflowNet.Postgres.Tests/Marcato.WorkflowNet.Postgres.Tests.csproj" />
     <Project Path="tests/Marcato.WorkflowNet.PowerShell.Tests/Marcato.WorkflowNet.PowerShell.Tests.csproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/PaymentRiskAssessment/PaymentRiskAssessment.csproj" />
+    <Project Path="samples/OrderFulfillment/OrderFulfillment.csproj" />
+    <Project Path="samples/WeekendPlanner/WeekendPlanner.csproj" />
+    <Project Path="samples/YamlAuthoring/YamlAuthoring.csproj" />
+    <Project Path="samples/PowerShellOrchestration/PowerShellOrchestration.csproj" />
+  </Folder>
   <Folder Name="/samples/ExpenseFlow/">
     <Project Path="samples/ExpenseFlow/Workflow/ExpenseFlow.Workflow.csproj" />
     <Project Path="samples/ExpenseFlow/Host/ExpenseFlow.Host.csproj" />

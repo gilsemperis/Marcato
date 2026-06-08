@@ -1,22 +1,31 @@
 # Marcato Workflow Orchestration Library
 
-A .NET 10 workflow engine built on Petri net theory, providing a clean activity-based API for
-defining and executing complex workflows with support for sequential, parallel, and conditional
-execution patterns — plus durable event sourcing, snapshot-based persistence, and structured
-failure handling.
+A .NET workflow engine built on Petri net theory, providing a clean activity-based API for
+defining and executing complex, long-running workflows — with support for sequential, parallel,
+conditional, and looping execution, durable event sourcing, snapshot-based persistence, message
+waits, and structured failure handling.
+
+Workflows can be authored three ways against the same engine: the **C# fluent builder**,
+hand-editable **YAML runbooks** loaded at runtime, or a **PowerShell DSL**.
 
 ## Features
 
 - **Activity-Based Workflows**: Define workflows using custom activities; Petri net mechanics are an implementation detail
 - **Parallel Execution**: Fork/join for concurrent branches; all enabled transitions fire in a single maximal step
-- **Conditional Routing**: Decision points with guard-based XOR branching
+- **Conditional Routing**: Decision points with guard-based XOR branching (first-match-wins)
+- **Repeat (While Loop)**: Conditional iteration with a guard evaluated before each pass; body executes zero or more times
+- **Sub-Workflows**: Run a whole workflow as a single step via `.SubWorkflow()`; nest to any depth
+- **Message Waits**: `ReceiveOrTimeout` parks an instance for a correlated reply or a deadline — whichever arrives first
 - **Token Data Flow**: Typed key-value payload carried by tokens through activities
-- **Event Sourcing**: Every lifecycle change is appended to a per-instance event log via `IWorkflowEventStore`
+- **Event Sourcing**: Every lifecycle change is appended to a per-instance event log via `IWorkflowEventLog`
 - **Snapshot Persistence**: Pluggable `ISnapshotStore` + `ISnapshotPolicy`; combine with event replay for crash recovery
 - **Compensation**: Override `Activity.Compensate()` to undo side effects; the engine replays the log in reverse on failure
 - **Recovery Scopes**: `RecoveryPoint` wraps a workflow section with rollback-to-savepoint and configurable resume policy
-- **Repeat (While Loop)**: Conditional iteration with a guard evaluated before each pass; body executes zero or more times
+- **Cancellation & Timeouts**: A cooperative `CancellationToken` flows through `ExecuteToCompletion`, plus optional per-step execution timeouts
 - **Forward Cancellation**: Reset arcs drain in-flight tokens and route to an alternate path (timeouts, races, external signals)
+- **YAML Authoring**: Load hand-editable runbooks at runtime through an allow-listed `ActivityRegistry` + sandboxed guard compiler
+- **PowerShell Hosting**: Run steps as PowerShell scriptblocks on a runspace pool; author flows with the `Invoke-Workflow` DSL
+- **Durable Adapters**: Postgres-backed event store + snapshots, and a Kafka message bridge for cross-service steps
 - **WF-net Semantics**: Based on van der Aalst's workflow-nets theory — structural soundness, single source/sink, strong connectivity
 
 ## Quick Start
@@ -84,8 +93,8 @@ var workflow = new ActivityWorkflowBuilder("order-workflow")
 ### 3. Execute
 
 ```csharp
-var eventStore = new InMemoryWorkflowEventStore();
-var engine = new WorkflowEngine(eventStore: eventStore);
+var eventLog = new InMemoryWorkflowEventLog();
+var engine = new WorkflowEngine(eventLog: eventLog);
 
 var instance = engine.CreateInstance(workflow, initialData: new Dictionary<string, object>
 {
@@ -156,6 +165,132 @@ token data updated inside the body is visible to the next condition evaluation.
 `Repeat` composes freely with `Fork`, `Decision`, and other `Repeat` blocks — loops can be
 nested, placed inside decision branches, or run in parallel fork branches.
 
+### Sub-Workflow Composition
+
+Run a fully independent workflow as a single step. The parent token's data is passed in as the
+child's initial data, and the child's final token data flows back to the parent:
+
+```csharp
+var fraudCheck = new ActivityWorkflowBuilder("fraud-check")
+    .Activity(new RunFraudModel())
+    .Activity(new ApplyThresholds())
+    .Build();
+
+var order = new ActivityWorkflowBuilder("order-processing")
+    .Activity(new ValidateOrder())
+    .SubWorkflow(fraudCheck, engine)   // or: .Activity(new SubWorkflowActivity(fraudCheck, engine))
+    .Activity(new FinalizeOrder())
+    .Build();
+```
+
+Sub-workflows nest to any depth. If a child fails, the failure propagates and the parent
+transitions to `Failed`.
+
+### Message Wait (Receive / Timeout)
+
+`ReceiveOrTimeout` parks the instance until a correlated message arrives **or** a deadline
+elapses — a race modelled as an XOR split/join. The reply branch runs on the message; the
+timeout branch runs if the deadline wins. Both rejoin and execution continues.
+
+```csharp
+.Activity(new PublishManagerReviewRequest())
+.ReceiveOrTimeout(
+    messageType: "manager-decision",
+    correlationKey: "expenseId",          // token-data field holding this instance's correlation value
+    onReply: reply => reply.Activity(new ApplyManagerDecision()),
+    timeout: TimeSpan.FromHours(48),
+    onTimeout: late => late.Activity(new EscalateToVp()))
+.Activity(new PublishOutcome())
+```
+
+When parked, the instance is snapshotted and forgotten until woken. A host delivers the reply via
+`engine.Resume(workflow, messageType, correlationValue, payload)`, and a scheduler fires the
+deadline via `engine.ExpireWait(workflow, instanceId, transitionId)`. See
+[docs/MessageWaitsAndSuspension.md](docs/MessageWaitsAndSuspension.md) and the ExpenseFlow sample.
+
+## Authoring Options
+
+The same engine runs workflows authored three ways — pick the on-ramp that fits the author.
+
+### C# fluent builder (`ActivityWorkflowBuilder`)
+
+The default, shown throughout this README: maximum type-safety and IDE support, for app
+developers. Methods: `.Activity()` (with an optional per-step `TimeSpan` timeout overload),
+`.Fork()`, `.Decision()`, `.Repeat()`, `.RecoveryPoint()`, `.SubWorkflow()`, `.ReceiveOrTimeout()`,
+`.ManualActivity()`, `.MessageActivity()`, `.TimedActivity()`.
+
+### YAML runbooks (`Marcato.WorkflowNet.Serialization`)
+
+Define a workflow in a hand-editable file and load it at runtime — change a flow with no
+recompile. The loader only instantiates activities the host pre-registered (an allow-list), so a
+serialized definition (untrusted input) can never name an arbitrary type.
+
+```csharp
+var registry = new ActivityRegistry()
+    .Register<LogActivity>()        // keyed under the class name
+    .Register<AssignActivity>()
+    .Register<NotifyActivity>();
+
+var workflow = new WorkflowDefinitionLoader(registry).Load(yaml);
+```
+
+```yaml
+name: ticket-triage
+steps:
+  - activity: LogActivity
+    with: { message: "Ticket received" }
+  - decision: route
+    branches:
+      - when: '(string)data["tier"] == "gold"'
+        do:
+          - activity: AssignActivity
+            with: { queue: premium }
+    else:
+      do:
+        - activity: AssignActivity
+          with: { queue: standard }
+```
+
+Each step's `with:` block is surfaced to the activity as `IActivityContext.Config`; `when:` guards
+are C# expressions compiled by a sandboxed guard compiler. See the YamlAuthoring sample.
+
+### PowerShell DSL (`Marcato.WorkflowNet.PowerShell`)
+
+Author and run a workflow entirely in PowerShell. Steps are scriptblocks; a `Fork` runs them as
+genuinely concurrent PowerShell on a runspace pool. Token data arrives as `$data`; a step emits a
+hashtable to merge onto the token.
+
+```powershell
+Import-Module ./src/Marcato.WorkflowNet.PowerShell/module/Marcato.Workflow.psd1
+Invoke-Workflow -MaxConcurrency 4 {
+    Fork {
+        Branch { Step cpu  { @{ cpu  = 42 } } }
+        Branch { Step disk { @{ disk = 88 } } }
+    }
+    Step assess {
+        $worst = [Math]::Max($data['cpu'], $data['disk'])
+        @{ status = if ($worst -gt 80) { 'alert' } else { 'ok' } }
+    }
+    Decision triage {
+        When { $data['status'] -eq 'alert' } { Step page { @{ action = 'paged' } } }
+        Otherwise { Step ok { @{ action = 'logged' } } }
+    }
+}
+```
+
+> The PowerShell-facing assemblies multi-target `net9.0;net10.0` because PowerShell 7.5 runs on
+> .NET 9; the module loads the build matching the host. See the PowerShellOrchestration sample.
+
+## Cancellation & Timeouts
+
+`ExecuteToCompletion` accepts a `CancellationToken`; cancelling it stops the run cooperatively
+after the in-flight step observes `IActivityContext.CancellationToken`. Individual steps can also
+carry a hard timeout — the engine cancels and fails a step that overruns it:
+
+```csharp
+.Activity(new CallExternalApi(), timeout: TimeSpan.FromSeconds(30))
+```
+
 ## Execution Log
 
 Every lifecycle change is appended to a per-instance ordered event log. The log is the
@@ -179,22 +314,23 @@ Key event types (all extend `WorkflowEvent`):
 | `RecoveryPointRolledBackEvent` | Rolled back and resumed (includes attempt number, backoff) |
 | `RecoveryPointEscalatedEvent` | Retry budget exhausted; failure escalated outward |
 
-### Plugging in an event store
+### Plugging in an event log
 
-Implement `IWorkflowEventStore` and inject it into the engine:
+Implement `IWorkflowEventLog` and inject it into the engine:
 
 ```csharp
-public interface IWorkflowEventStore
+public interface IWorkflowEventLog
 {
     Task<long> AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<WorkflowEvent>> LoadAsync(string instanceId,
+    Task<IReadOnlyList<WorkflowEvent>> ReadInstanceAsync(string instanceId,
         long afterSequenceNumber = 0, CancellationToken cancellationToken = default);
 }
 ```
 
 `AppendAsync` returns the assigned sequence number; the engine uses it to track which events a
-snapshot covers. A `NullWorkflowEventStore` (the default) discards events; swap in
-`InMemoryWorkflowEventStore` for tests, or your own SQL/Kafka implementation for production.
+snapshot covers. A `NullWorkflowEventLog` (the default) discards events; swap in
+`InMemoryWorkflowEventLog` for tests, or `PostgresWorkflowEventLog`
+(`Marcato.WorkflowNet.Postgres`) for production.
 
 ## State Persistence
 
@@ -214,7 +350,7 @@ history.
 
 ```csharp
 var engine = new WorkflowEngine(
-    eventStore:      new InMemoryWorkflowEventStore(),
+    eventLog:        new InMemoryWorkflowEventLog(),
     snapshotStore:   new InMemorySnapshotStore(),
     snapshotPolicy:  new EveryNStepsSnapshotPolicy(10)  // snapshot every 10 transitions
 );
@@ -236,7 +372,7 @@ Implement `ISnapshotPolicy` for custom triggers (e.g. after specific activity ty
 var snapshot = await snapshotStore.LoadLatestAsync(instanceId);
 if (snapshot != null)
 {
-    var recovered = await engine.RestartFromSnapshot(snapshot, workflow);
+    var recovered = engine.RestartFromSnapshot(workflow, snapshot);
     await engine.ExecuteToCompletion(recovered);
 }
 ```
@@ -358,52 +494,62 @@ cancellation region is correct-by-construction.
 ```text
 Marcato/
 ├── src/
-│   ├── Marcato.PetriNet/           # Core Petri net engine (implementation detail)
-│   │   ├── Marking.cs                   # All per-instance mutable state (token distribution)
-│   │   ├── Arc.cs                       # NormalArc, ResetArc, ReadArc, InhibitorArc
-│   │   ├── PetriNet.cs                  # Net definition and structural checks
-│   │   └── Transition.cs               # Enabling and firing logic
-│   └── Marcato.WorkflowNet/        # Workflow abstractions (public API)
-│       ├── Activity.cs                  # Activity base class (Execute + Compensate)
-│       ├── ActivityWorkflowBuilder.cs   # Fluent workflow definition API
-│       ├── WorkflowEngine.cs            # Execution engine; event sourcing; recovery
-│       ├── WorkflowEvents.cs            # All WorkflowEvent subtypes
-│       ├── WorkflowInstance.cs          # Runtime instance (marking + variables + status)
-│       ├── WorkflowError.cs             # WorkflowError record; ActivityFailureException
-│       ├── RecoveryPoint.cs             # RecoveryPoint SESE scope internals
-│       ├── RecoveryPolicy.cs            # Resume policy (backoff, isRetryable)
-│       ├── RepeatBuilder.cs             # While-loop repeat construct
-│       ├── Snapshots.cs                 # ISnapshotStore, ISnapshotPolicy, WorkflowSnapshot
-│       └── IWorkflowEventStore.cs       # IWorkflowEventStore + built-in implementations
-├── tests/
-│   ├── Marcato.PetriNet.Tests/     # 57 tests (Petri net internals)
-│   └── Marcato.WorkflowNet.Tests/  # 84 tests (Workflow API)
-│       ├── WorkflowEngineTests.cs       # Execution and restart scenarios
-│       ├── CompensationTests.cs         # Activity.Compensate + total-abort paths
-│       ├── RecoveryPointTests.cs        # RecoveryPoint scopes and RecoveryPolicy
-│       ├── RepeatWorkflowBuilderTests.cs # Repeat/while-loop iteration
-│       ├── ResetArcTests.cs             # Forward cancellation via reset arcs
-│       └── ConcurrencyTests.cs          # Fork/join and maximal concurrent step
+│   ├── Marcato.PetriNet/                # Core Petri net engine (implementation detail)
+│   │   ├── Marking.cs                       # All per-instance mutable state (token distribution)
+│   │   ├── Arc.cs                           # NormalArc, ResetArc, ReadArc, InhibitorArc
+│   │   ├── PetriNet.cs                      # Net definition and structural checks
+│   │   └── Transition.cs                    # Enabling and firing logic
+│   ├── Marcato.WorkflowNet/             # Workflow abstractions (public API)
+│   │   ├── Activity.cs                      # Activity base class (Execute + Compensate)
+│   │   ├── ActivityWorkflowBuilder.cs       # Fluent workflow definition API
+│   │   ├── WorkflowEngine.cs                # Execution; event sourcing; recovery; waits; cancellation
+│   │   ├── WorkflowEvents.cs                # All WorkflowEvent subtypes
+│   │   ├── WorkflowTransitions.cs           # Automatic/Manual/Message/Timed transition kinds
+│   │   ├── SubWorkflowActivity.cs           # Run a workflow as a single step
+│   │   ├── RecoveryPoint.cs / RecoveryPolicy.cs   # SESE recovery scope + resume policy
+│   │   ├── RepeatBuilder.cs                 # While-loop repeat construct
+│   │   ├── Snapshots.cs                     # ISnapshotStore, ISnapshotPolicy, WorkflowSnapshot
+│   │   ├── ICorrelationStore.cs / IDeadlineStore.cs  # Message-wait indexes (correlation + timeout)
+│   │   └── IWorkflowEventLog.cs             # IWorkflowEventLog + In-memory/Null implementations
+│   ├── Marcato.WorkflowNet.Serialization/   # YAML runbooks: loader, ActivityRegistry, guard compiler
+│   ├── Marcato.WorkflowNet.PowerShell/       # ScriptBlockActivity, runspace pool, Invoke-Workflow DSL
+│   ├── Marcato.WorkflowNet.Postgres/         # Postgres event log + snapshot store (+ LISTEN/NOTIFY)
+│   └── Marcato.WorkflowNet.Kafka/            # Inbound message bridge + outbound publisher + deadline poller
+├── tests/                              # ~236 tests across 5 projects (see Build & Test)
+│   ├── Marcato.PetriNet.Tests/             # Petri net internals
+│   ├── Marcato.WorkflowNet.Tests/          # Workflow API: engine, compensation, recovery, repeat,
+│   │                                       #   concurrency, message waits, cancellation, serialization
+│   ├── Marcato.WorkflowNet.Postgres.Tests/ # Durable event log + snapshot round-trips
+│   ├── Marcato.WorkflowNet.PowerShell.Tests/ # ScriptBlockActivity + DSL
+│   └── Marcato.PackageSmoke/               # Packaged-module import smoke tests
 ├── docs/
-│   ├── GettingStarted.md               # Tutorial and examples
-│   ├── API-Reference.md                # Complete API documentation
-│   ├── ClassDesign.md                  # Architecture and design decisions
-│   ├── RecoveryAndCompensation.md      # Recovery, compensation, and cancellation design note
-│   └── SEMANTICS.md                    # WF-net theory cross-reference
+│   ├── GettingStarted.md                   # Tutorial and examples
+│   ├── API-Reference.md                    # Complete API documentation
+│   ├── ClassDesign.md                      # Architecture and design decisions
+│   ├── RecoveryAndCompensation.md          # Recovery, compensation, and cancellation design note
+│   └── MessageWaitsAndSuspension.md        # Message-wait / suspension design note
+├── SEMANTICS.md                            # WF-net theory cross-reference
 └── samples/
-    └── PaymentRiskAssessment/          # End-to-end example with Fork, Decision, and reset arcs
+    ├── PaymentRiskAssessment/              # Fork, Decision, and reset arcs (in-memory)
+    ├── OrderFulfillment/                   # Snapshot save + RestartFromSnapshot recovery
+    ├── ExpenseFlow/                        # End-to-end: Postgres + Kafka + ReceiveOrTimeout, role CLIs
+    ├── WeekendPlanner/                     # Parallel REST calls against a live API
+    ├── YamlAuthoring/                      # Runbook loaded from YAML via the ActivityRegistry allow-list
+    └── PowerShellOrchestration/            # PowerShell-native dataflow + the Invoke-Workflow DSL
 ```
 
 ## Build & Test
 
 ### Prerequisites
 
-- .NET 10 SDK
+- .NET 10 SDK (the `PetriNet`, `WorkflowNet`, and `PowerShell` projects also target .NET 9)
+- PowerShell 7.5+ to run the PowerShell module / sample
+- Docker (optional) for the ExpenseFlow sample's Postgres + Kafka stack
 
 ### Build
 
 ```bash
-dotnet build
+dotnet build          # builds the solution (Marcato.slnx)
 ```
 
 ### Run Tests
@@ -412,16 +558,36 @@ dotnet build
 dotnet test
 ```
 
-**141 tests** across two projects:
+Test counts by project:
 
-- Petri net internals (57 tests): marking, arc semantics, enabling/firing, reset arcs
-- Workflow API (84 tests): builder patterns, engine execution, compensation, recovery scopes, concurrency
+| Project | Tests | Covers |
+| --- | --- | --- |
+| `Marcato.PetriNet.Tests` | 57 | marking, arc semantics, enabling/firing, reset arcs |
+| `Marcato.WorkflowNet.Tests` | 157 | builder, engine, compensation, recovery, repeat, concurrency, message waits, cancellation, serialization |
+| `Marcato.WorkflowNet.Postgres.Tests` | 11 | durable event log + snapshot round-trips |
+| `Marcato.WorkflowNet.PowerShell.Tests` | 5 | `ScriptBlockActivity` + DSL |
+
+A separate `Marcato.PackageSmoke` project (6 tests, outside the solution) verifies the packaged
+PowerShell module imports.
+
+### Running the samples
+
+Samples are example apps, not part of the test suite (`dotnet test` ignores them). They are all in
+the solution, so a `dotnet build` compiles them and an API change that breaks a sample breaks the
+build. Run any sample directly:
+
+```bash
+dotnet run --project samples/YamlAuthoring
+dotnet run --project samples/PaymentRiskAssessment
+pwsh samples/PowerShellOrchestration/dsl-demo.ps1
+```
 
 ## Documentation
 
 - **[Getting Started](docs/GettingStarted.md)** — Tutorial with examples
 - **[API Reference](docs/API-Reference.md)** — Complete API documentation
 - **[Recovery and Compensation](docs/RecoveryAndCompensation.md)** — Design note for failure handling
+- **[Message Waits and Suspension](docs/MessageWaitsAndSuspension.md)** — Receive/timeout, correlation, and snapshot-based suspension
 - **[Semantics](SEMANTICS.md)** — WF-net theory and implementation mapping
 
 ## Theoretical Foundation

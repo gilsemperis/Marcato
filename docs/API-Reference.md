@@ -80,16 +80,24 @@ public class WorkflowEngine
 {
     public WorkflowEngine(
         IServiceProvider? serviceProvider = null,
-        IWorkflowEventStore? eventStore = null,
+        IWorkflowEventLog? eventLog = null,
         ISnapshotStore? snapshotStore = null,
-        ISnapshotPolicy? snapshotPolicy = null);
+        ISnapshotPolicy? snapshotPolicy = null,
+        ICorrelationStore? correlationStore = null,
+        IDeadlineStore? deadlineStore = null,
+        TimeProvider? timeProvider = null);
 
     public WorkflowInstance CreateInstance(
         WorkflowNet workflow,
         string? instanceId = null,
         IDictionary<string, object>? initialData = null);
 
-    public Task<WorkflowInstance> ExecuteToCompletion(WorkflowInstance instance);
+    public Task<WorkflowInstance> ExecuteToCompletion(
+        WorkflowInstance instance,
+        int maxSteps = 1000,
+        CancellationToken cancellationToken = default);
+
+    public WorkflowInstance RestartFromSnapshot(WorkflowNet workflow, WorkflowSnapshot snapshot);
 }
 ```
 
@@ -98,9 +106,12 @@ public class WorkflowEngine
 | Parameter | Default | Purpose |
 | --- | --- | --- |
 | `serviceProvider` | `null` | DI container forwarded via `IActivityContext.ServiceProvider` |
-| `eventStore` | `NullWorkflowEventStore` | Receives lifecycle events for audit / recovery |
+| `eventLog` | `NullWorkflowEventLog` | Receives lifecycle events for audit / recovery |
 | `snapshotStore` | `NullSnapshotStore` | Stores periodic marking snapshots |
 | `snapshotPolicy` | `NeverSnapshotPolicy` | Controls when snapshots are taken |
+| `correlationStore` | `NullCorrelationStore` | Index of parked instances by message correlation value (message waits) |
+| `deadlineStore` | `NullDeadlineStore` | Index of pending wait deadlines (timeout branch) |
+| `timeProvider` | `TimeProvider.System` | Clock source (override for deterministic tests) |
 
 **`CreateInstance`** — deep-copies the workflow definition so the definition's marking is never mutated. Each instance gets its own copy of the Petri net with a token on the source place. `instanceId` defaults to a new GUID when `null`.
 
@@ -109,11 +120,11 @@ public class WorkflowEngine
 ### Usage with event store and snapshots
 
 ```csharp
-var eventStore = new InMemoryWorkflowEventStore();
+var eventLog = new InMemoryWorkflowEventLog();
 var snapshotStore = new InMemorySnapshotStore();
 
 var engine = new WorkflowEngine(
-    eventStore: eventStore,
+    eventLog: eventLog,
     snapshotStore: snapshotStore,
     snapshotPolicy: new EveryNStepsSnapshotPolicy(10));
 
@@ -123,17 +134,20 @@ await engine.ExecuteToCompletion(instance);
 
 ---
 
-## IWorkflowEventStore
+## IWorkflowEventLog
 
 Persistent ordered log of workflow lifecycle events (audit trail and recovery source of truth).
 
 ```csharp
-public interface IWorkflowEventStore
+public interface IWorkflowEventLog
 {
-    Task AppendAsync(WorkflowEvent @event);
-    Task<IReadOnlyList<WorkflowEvent>> LoadAsync(
-        string workflowInstanceId,
-        long afterSequenceNumber = 0);
+    // Returns the assigned per-instance sequence number (0 for non-persisting stores).
+    Task<long> AppendAsync(WorkflowEvent evt, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<WorkflowEvent>> ReadInstanceAsync(
+        string instanceId,
+        long afterSequenceNumber = 0,
+        CancellationToken cancellationToken = default);
 }
 ```
 
@@ -141,8 +155,9 @@ public interface IWorkflowEventStore
 
 | Class | Use |
 | --- | --- |
-| `InMemoryWorkflowEventStore` | Tests and development |
-| `NullWorkflowEventStore` | Default no-op (no-arg `WorkflowEngine` constructor) |
+| `InMemoryWorkflowEventLog` | Tests and development |
+| `NullWorkflowEventLog` | Default no-op (no-arg `WorkflowEngine` constructor) |
+| `PostgresWorkflowEventLog` | Durable production store (`Marcato.WorkflowNet.Postgres`) |
 
 #### Event types
 
@@ -503,12 +518,12 @@ var workflow = new ActivityWorkflowBuilder("order-fulfillment")
     )
     .Build();
 
-// Execute with event store and snapshots
-var eventStore = new InMemoryWorkflowEventStore();
+// Execute with event log and snapshots
+var eventLog = new InMemoryWorkflowEventLog();
 var snapshotStore = new InMemorySnapshotStore();
 
 var engine = new WorkflowEngine(
-    eventStore: eventStore,
+    eventLog: eventLog,
     snapshotStore: snapshotStore,
     snapshotPolicy: new EveryNStepsSnapshotPolicy(5));
 
@@ -524,7 +539,7 @@ Console.WriteLine($"Status: {instance.Status}");
 Console.WriteLine($"Log:\n{string.Join("\n", instance.ExecutionLog)}");
 
 // Inspect events
-var events = await eventStore.LoadAsync("order-001");
+var events = await eventLog.ReadInstanceAsync("order-001");
 Console.WriteLine($"Events: {events.Count}");
 ```
 
