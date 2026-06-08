@@ -144,7 +144,7 @@ bullet_box(s, [
 
 # right: rendered diagram
 s.shapes.add_picture(
-    r"c:\Semperis\vibeworkflow\docs\diagrams\linear_net.png",
+    r"c:\Semperis\Marcato\docs\diagrams\linear_net.png",
     Inches(6.5), Inches(1.3), Inches(6.5), Inches(2.6))
 
 # bottom note
@@ -165,7 +165,7 @@ divider(s, Inches(1.15))
 txb(s, "AND-Split / AND-Join  (parallel branches)", Inches(0.6), Inches(1.25), Inches(12.1), Inches(0.4),
     size=20, bold=True, color=ACCENT)
 s.shapes.add_picture(
-    r"c:\Semperis\vibeworkflow\docs\diagrams\and_split_join.png",
+    r"c:\Semperis\Marcato\docs\diagrams\and_split_join.png",
     Inches(0.6), Inches(1.75), Inches(8.5), Inches(3.0))
 txb(s,
     "The split transition fires → places a token on every output place simultaneously.\n"
@@ -177,7 +177,7 @@ txb(s,
 txb(s, "XOR-Split / XOR-Join  (conditional routing)", Inches(0.6), Inches(4.9), Inches(12.1), Inches(0.4),
     size=20, bold=True, color=ACCENT3)
 s.shapes.add_picture(
-    r"c:\Semperis\vibeworkflow\docs\diagrams\xor_split_join.png",
+    r"c:\Semperis\Marcato\docs\diagrams\xor_split_join.png",
     Inches(0.6), Inches(5.4), Inches(8.5), Inches(1.85))
 txb(s,
     "Guard conditions on output arcs ensure exactly one branch fires.\n"
@@ -418,6 +418,6 @@ for title, x, w, code in zip(steps, xs, ws, codes):
 
 
 # ── save ──────────────────────────────────────────────────────────────────────
-out = r"c:\Semperis\vibeworkflow\Marcato-Intro.pptx"
+out = r"c:\Semperis\Marcato\docs\Marcato-Intro.pptx"
 prs.save(out)
 print(f"Saved: {out}")

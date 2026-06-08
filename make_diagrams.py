@@ -11,7 +11,7 @@ from matplotlib.patches import FancyArrowPatch
 import numpy as np
 import os
 
-OUT = r"c:\Semperis\vibeworkflow\docs\diagrams"
+OUT = r"c:\Semperis\Marcato\docs\diagrams"
 os.makedirs(OUT, exist_ok=True)
 
 BG   = "#1E1E2E"
