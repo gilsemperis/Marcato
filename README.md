@@ -21,7 +21,7 @@ hand-editable **YAML runbooks** loaded at runtime, or a **PowerShell DSL**.
 - **Snapshot Persistence**: Pluggable `ISnapshotStore` + `ISnapshotPolicy`; combine with event replay for crash recovery
 - **Compensation**: Override `Activity.Compensate()` to undo side effects; the engine replays the log in reverse on failure
 - **Recovery Scopes**: `RecoveryPoint` wraps a workflow section with rollback-to-savepoint and configurable resume policy
-- **Cancellation & Timeouts**: A cooperative `CancellationToken` flows through `ExecuteToCompletion`, plus optional per-step execution timeouts
+- **Cancellation & Suspension**: Control-plane `CancelAsync` (drain + compensate → `Cancelled`) and `SuspendAsync` (resumable checkpoint); `CancelScope` for modeled in-net cancellation regions; plus a cooperative `CancellationToken` and per-step execution timeouts
 - **Forward Cancellation**: Reset arcs drain in-flight tokens and route to an alternate path (timeouts, races, external signals)
 - **YAML Authoring**: Load hand-editable runbooks at runtime through an allow-listed `ActivityRegistry` + sandboxed guard compiler
 - **PowerShell Hosting**: Run steps as PowerShell scriptblocks on a runspace pool; author flows with the `Invoke-Workflow` DSL
@@ -281,11 +281,63 @@ Invoke-Workflow -MaxConcurrency 4 {
 > The PowerShell-facing assemblies multi-target `net9.0;net10.0` because PowerShell 7.5 runs on
 > .NET 9; the module loads the build matching the host. See the PowerShellOrchestration sample.
 
-## Cancellation & Timeouts
+## Cancellation, Suspension & Timeouts
 
-`ExecuteToCompletion` accepts a `CancellationToken`; cancelling it stops the run cooperatively
-after the in-flight step observes `IActivityContext.CancellationToken`. Individual steps can also
-carry a hard timeout — the engine cancels and fails a step that overruns it:
+Marcato names cancellation as three distinct things, each with a clear contract, rather than
+overloading one `CancellationToken`. See [docs/CancellationDesign.md](docs/CancellationDesign.md)
+for the full rationale.
+
+### Cancel — terminate the instance and undo
+
+`CancelAsync` (or `RequestCancellation` from another task during a run) **drains to a step
+boundary**, then compensates the whole case in reverse and ends in the terminal `Cancelled` status.
+It reuses the same compensation spine as a failure, but the cause is intentional — distinct from
+`Failed`.
+
+```csharp
+await engine.CancelAsync(instance, reason: "customer withdrew", compensate: true);
+// instance.Status => Cancelled   (compensate: false = hard kill, no undo)
+```
+
+Cancelling a finished instance is a safe no-op. Raised from inside an active run, the request is
+honoured at the next step boundary — so an in-flight AND-split first **drains** (all branches finish),
+then every completed branch is compensated.
+
+### Suspend — checkpoint now, resume later
+
+`SuspendAsync` (or `RequestSuspend`) drains to a boundary, snapshots a **resumable** checkpoint, and
+sets status `Suspended` — no compensation. Resume with the durable path:
+
+```csharp
+await engine.SuspendAsync(instance);                 // status => Suspended, snapshot saved
+// ... later / after a restart ...
+var snap     = await snapshotStore.LoadLatestAsync(instance.Id);
+var resumed  = engine.RestartFromSnapshot(workflow, snap!);
+await engine.ExecuteToCompletion(resumed);           // continues where it left off
+```
+
+### Modeled cancellation regions — `CancelScope`
+
+When cancellation is part of the *workflow* (a customer cancels before fulfilment, a race resolves),
+wrap a region in a `CancelScope`: a correlated cancel message drains every in-flight token in the
+region and routes to the `onCancel` branch; both paths rejoin and flow continues.
+
+```csharp
+.CancelScope("booking", cancelMessageType: "cancel-booking", correlationKey: "bookingId",
+    body:     b => b.Activity(new ReserveSeat()).MessageActivity(new AwaitPayment(), "paid", "bookingId"),
+    onCancel: c => c.Activity(new ReleaseSeat()))
+.Activity(new Confirm())
+```
+
+The cancel is delivered like any message (`engine.Resume`), so it takes effect while the region is
+**parked** (its body is waiting) — the common shape for a long-running cancellable region.
+
+### The `CancellationToken` and per-step timeouts
+
+The `CancellationToken` on `ExecuteToCompletion` is the low-level **interrupt** — it stops the run
+by throwing, and is the carrier for per-step execution timeouts. It is not the workflow-cancel API
+(that's `CancelAsync` above). A step can carry a hard timeout; the engine cancels and fails a step
+that overruns it:
 
 ```csharp
 .Activity(new CallExternalApi(), timeout: TimeSpan.FromSeconds(30))
@@ -477,17 +529,22 @@ scope with remaining retries absorbs it, or the outermost scope escalates to a t
 
 ### Forward cancellation (reset arcs)
 
-Reset arcs drain in-flight tokens in a region and route forward to an alternate path. Use them
-for timeouts, races, and external cancellation signals — situations where restoring a prior
-state makes no sense.
+Reset arcs drain in-flight tokens in a region and route forward to an alternate path — for
+timeouts, races, and external cancellation signals, where restoring a prior state makes no sense.
+The high-level `CancelScope` builder construct (see
+[Cancellation, Suspension & Timeouts](#cancellation-suspension--timeouts) above and
+[docs/CancellationDesign.md](docs/CancellationDesign.md)) wraps a region with exactly this: a
+correlated cancel message drains the region and routes to an `onCancel` branch.
 
 ```csharp
-// MFA poll times out → drain the pending-poll branch, route to "declined"
-var net = builder.Build();  // net-level API; see docs/API-Reference.md
+.CancelScope("poll", cancelMessageType: "mfa-timeout", correlationKey: "sessionId",
+    body:     b => b.Activity(new PollMfa()).MessageActivity(new AwaitApproval(), "approved", "sessionId"),
+    onCancel: c => c.Activity(new MarkDeclined()))
 ```
 
 Reset arcs never gate transition enabling (only the normal trigger arc does), so a
-cancellation region is correct-by-construction.
+cancellation region is correct-by-construction. Reset arcs are also available directly on the
+net-level `WorkflowBuilder` API — see [docs/API-Reference.md](docs/API-Reference.md).
 
 ## Project Structure
 

@@ -98,6 +98,12 @@ public class WorkflowEngine
         CancellationToken cancellationToken = default);
 
     public WorkflowInstance RestartFromSnapshot(WorkflowNet workflow, WorkflowSnapshot snapshot);
+
+    // ── Control plane (see docs/CancellationDesign.md) ──
+    public void RequestSuspend(WorkflowInstance instance);
+    public void RequestCancellation(WorkflowInstance instance, string reason = "", bool compensate = true);
+    public Task<WorkflowInstance> SuspendAsync(WorkflowInstance instance);
+    public Task<WorkflowInstance> CancelAsync(WorkflowInstance instance, string reason = "", bool compensate = true);
 }
 ```
 
@@ -116,6 +122,8 @@ public class WorkflowEngine
 **`CreateInstance`** — deep-copies the workflow definition so the definition's marking is never mutated. Each instance gets its own copy of the Petri net with a token on the source place. `instanceId` defaults to a new GUID when `null`.
 
 **`ExecuteToCompletion`** — fires enabled transitions repeatedly until the workflow reaches a completed or failed state. Returns the same instance for fluent chaining. Publishes `WorkflowStartedEvent` on entry and `WorkflowCompletedEvent` / `WorkflowFailedEvent` on exit.
+
+**Control plane** — `RequestSuspend` / `RequestCancellation` raise a `volatile` signal honoured at the next `ExecuteToCompletion` step boundary (drain), for an instance another task is actively running. `SuspendAsync` / `CancelAsync` drive the operation directly on an instance that is **not** currently being stepped. `CancelAsync` compensates the whole case (unless `compensate: false`) and ends `Cancelled`; cancelling a terminal instance is a no-op. `SuspendAsync` snapshots a resumable checkpoint and ends `Suspended` (resume via `RestartFromSnapshot` + `ExecuteToCompletion`). Statuses added: `Suspended`, `Cancelling`, `Cancelled`. Events: `WorkflowCancellationRequestedEvent`, `WorkflowCancelledEvent`.
 
 ### Usage with event store and snapshots
 
