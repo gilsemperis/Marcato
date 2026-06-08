@@ -264,6 +264,11 @@ public class WorkflowEngine
                instance.Status is WorkflowInstanceStatus.Pending or WorkflowInstanceStatus.Running)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // Honour an operator/host Suspend or Cancel raised since the last step. Checked here, at
+            // the step boundary, so the in-flight step has already drained to a consistent marking.
+            if (await HonorControlSignalAsync(instance)) return instance;
+
             var stepped = await StepInstance(instance, cancellationToken);
             if (!stepped) break;
 
@@ -298,6 +303,180 @@ public class WorkflowEngine
 
         return instance;
     }
+
+    // ─────────────────────────── Control plane: Suspend / Cancel ───────────────────────────
+    // Cancellation is split into named concepts (see docs/CancellationDesign.md). These are the
+    // out-of-band, control-plane operations; the host CancellationToken on ExecuteToCompletion stays
+    // as the in-flight interrupt mechanism, not the public "cancel this workflow" API.
+
+    /// <summary>
+    /// Request that a running instance <b>suspend</b> at the next step boundary (drain). Raise this
+    /// from another task while <see cref="ExecuteToCompletion"/> is running; the loop honours it after
+    /// the in-flight step settles — snapshotting and setting status
+    /// <see cref="WorkflowInstanceStatus.Suspended"/>. Thread-safe.
+    /// </summary>
+    public void RequestSuspend(WorkflowInstance instance)
+    {
+        if (instance == null) throw new ArgumentNullException(nameof(instance));
+        instance.RequestSuspend();
+    }
+
+    /// <summary>
+    /// Request that a running instance <b>cancel</b> at the next step boundary (drain). Raise this
+    /// from another task while <see cref="ExecuteToCompletion"/> is running. When honoured, completed
+    /// activities are compensated (unless <paramref name="compensate"/> is false) and the instance
+    /// ends in <see cref="WorkflowInstanceStatus.Cancelled"/>. Thread-safe.
+    /// </summary>
+    public void RequestCancellation(WorkflowInstance instance, string reason = "", bool compensate = true)
+    {
+        if (instance == null) throw new ArgumentNullException(nameof(instance));
+        instance.RequestCancel(reason, compensate);
+    }
+
+    /// <summary>
+    /// Suspend an instance that is <em>not</em> currently being stepped (idle, or between manual
+    /// StepInstance calls): snapshot a resumable checkpoint and set status
+    /// <see cref="WorkflowInstanceStatus.Suspended"/>. For an instance another task is actively
+    /// running, use <see cref="RequestSuspend"/>. No-op if already complete or terminal. Resume with
+    /// <see cref="RestartFromSnapshot"/> + <see cref="ExecuteToCompletion"/>.
+    /// </summary>
+    public async Task<WorkflowInstance> SuspendAsync(WorkflowInstance instance)
+    {
+        if (instance == null) throw new ArgumentNullException(nameof(instance));
+        await PerformSuspendAsync(instance);
+        instance.ClearControlSignal();
+        return instance;
+    }
+
+    /// <summary>
+    /// Cancel an instance that is <em>not</em> currently being stepped: compensate completed
+    /// activities (unless <paramref name="compensate"/> is false) and set status
+    /// <see cref="WorkflowInstanceStatus.Cancelled"/>. For an instance another task is actively
+    /// running, use <see cref="RequestCancellation"/>. Idempotent: a no-op if already terminal.
+    /// </summary>
+    public async Task<WorkflowInstance> CancelAsync(WorkflowInstance instance, string reason = "", bool compensate = true)
+    {
+        if (instance == null) throw new ArgumentNullException(nameof(instance));
+        await PerformCancellationAsync(instance, reason, compensate);
+        instance.ClearControlSignal();
+        return instance;
+    }
+
+    /// <summary>
+    /// Honour a pending control signal at a step boundary. Returns true if a signal was acted on (the
+    /// caller should stop stepping); false if there was no signal, or it was a no-op (e.g. suspend of
+    /// an already-complete instance, which lets the loop finalize completion normally).
+    /// </summary>
+    private async Task<bool> HonorControlSignalAsync(WorkflowInstance instance)
+    {
+        switch (instance.ControlSignal)
+        {
+            case ControlSignal.Suspend:
+                var suspended = await PerformSuspendAsync(instance);
+                instance.ClearControlSignal();
+                return suspended;
+            case ControlSignal.Cancel:
+                var cancelled = await PerformCancellationAsync(instance, instance.CancelReason, instance.CancelCompensate);
+                instance.ClearControlSignal();
+                return cancelled;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Snapshot a resumable checkpoint and set status Suspended. Returns false if it was a no-op.</summary>
+    private async Task<bool> PerformSuspendAsync(WorkflowInstance instance)
+    {
+        if (instance.IsComplete || IsTerminal(instance.Status)) return false;
+
+        instance.Status = WorkflowInstanceStatus.Suspended;
+
+        await AppendAsync(instance, new WorkflowSuspendedEvent
+        {
+            WorkflowInstanceId = instance.Id,
+            WorkflowName = instance.Workflow.Name ?? string.Empty,
+            WaitingTransitionId = string.Empty,   // operator suspend: not parked on a specific wait
+            MessageType = string.Empty,
+            CorrelationValue = string.Empty,
+            Deadline = null
+        });
+
+        // Snapshot after the status flip, so the checkpoint reflects Suspended — a consistent,
+        // resumable recovery point (resume via RestartFromSnapshot + ExecuteToCompletion).
+        var snapshot = SnapshotHelper.Capture(instance, instance.LastEventSequence);
+        await _snapshotStore.SaveAsync(snapshot);
+
+        _logger.LogInformation("Workflow {InstanceId} suspended at step boundary", instance.Id);
+        return true;
+    }
+
+    /// <summary>
+    /// Compensate the whole case (unless compensate=false) and set status Cancelled. Returns false if
+    /// it was a no-op (already terminal). On a compensator failure, settles to CompensationFailed.
+    /// </summary>
+    private async Task<bool> PerformCancellationAsync(WorkflowInstance instance, string reason, bool compensate)
+    {
+        if (IsTerminal(instance.Status)) return false;   // idempotent: already in a terminal state
+
+        instance.Status = WorkflowInstanceStatus.Cancelling;
+
+        await AppendAsync(instance, new WorkflowCancellationRequestedEvent
+        {
+            WorkflowInstanceId = instance.Id,
+            WorkflowName = instance.Workflow.Name ?? string.Empty,
+            Reason = reason,
+            Compensate = compensate
+        });
+
+        // Cancellation reuses the failure spine, with a Cancelled cause: compensate the whole case
+        // (floor 0 — ignore recovery scopes; there is no retry on cancel) and end Cancelled.
+        var cause = new WorkflowError
+        {
+            WorkflowInstanceId = instance.Id,
+            FailedTransitionId = string.Empty,
+            FailedActivityId = string.Empty,
+            FailedActivityType = string.Empty,
+            Exception = new OperationCanceledException(
+                string.IsNullOrEmpty(reason) ? "Workflow cancelled" : reason),
+            Kind = WorkflowErrorKind.Cancelled
+        };
+
+        var progress = new CompensationProgress();
+        if (compensate)
+        {
+            var completed = (await _log.ReadInstanceAsync(instance.Id))
+                .OfType<TransitionCompletedEvent>()
+                .ToList();
+
+            // A compensator threw: status is now CompensationFailed; leave it for intervention.
+            if (!await CompensateAboveFloorAsync(instance, cause, floor: 0, completed, progress))
+                return true;
+        }
+
+        instance.Status = WorkflowInstanceStatus.Cancelled;
+        instance.CompletedAt = DateTime.UtcNow;
+
+        await AppendAsync(instance, new WorkflowCancelledEvent
+        {
+            WorkflowInstanceId = instance.Id,
+            WorkflowName = instance.Workflow.Name ?? string.Empty,
+            Reason = reason,
+            Compensated = progress.AnyCompensated
+        });
+
+        _logger.LogInformation(
+            "Workflow {InstanceId} cancelled (reason='{Reason}', compensated={Compensated})",
+            instance.Id, reason, progress.AnyCompensated);
+        return true;
+    }
+
+    /// <summary>A status from which the instance runs no further (resumable Suspended/Waiting excluded).</summary>
+    private static bool IsTerminal(WorkflowInstanceStatus status) =>
+        status is WorkflowInstanceStatus.Completed
+               or WorkflowInstanceStatus.Failed
+               or WorkflowInstanceStatus.Cancelled
+               or WorkflowInstanceStatus.Compensated
+               or WorkflowInstanceStatus.CompensationFailed;
 
     // Holds everything needed to execute a transition after input tokens are reserved.
     private sealed record ReservedTransition(
@@ -708,8 +887,7 @@ public class WorkflowEngine
             .OfType<TransitionCompletedEvent>()
             .ToList();
 
-        bool announced = false;     // emitted CompensationStartedEvent yet?
-        bool anyCompensated = false; // did a real compensator actually run?
+        var progress = new CompensationProgress();
 
         while (true)
         {
@@ -717,81 +895,13 @@ public class WorkflowEngine
             long floor = anchor?.CompensationFloor ?? 0;
 
             // Undo completed activities above this floor that define a compensator, newest first.
-            var toCompensate = completedEvents
-                .Where(e => e.SequenceNumber > floor)
-                .OrderByDescending(e => e.SequenceNumber)
-                .Select(e => (Event: e, Activity: instance.Workflow.GetTransitionActivity(e.TransitionId)))
-                .Where(x => x.Activity != null && HasCompensator(x.Activity!))
-                .ToList();
-
-            foreach (var (done, activity) in toCompensate)
-            {
-                // Skip anything an inner rollback stage already undid — undo each effect once.
-                if (!instance.TryMarkCompensated(done.SequenceNumber)) continue;
-
-                if (!announced)
-                {
-                    await AppendAsync(instance, new CompensationStartedEvent
-                    {
-                        WorkflowInstanceId = instance.Id,
-                        WorkflowName = instance.Workflow.Name ?? string.Empty,
-                        FailedActivityId = error.FailedActivityId,
-                        FailedTransitionId = error.FailedTransitionId,
-                        ErrorMessage = error.Exception.Message,
-                        ErrorType = error.Exception.GetType().Name
-                    });
-                    announced = true;
-                }
-
-                // Reconstruct the exact token data this activity produced from its recorded output.
-                var ownOutput = new PetriNet.Token();
-                foreach (var kvp in done.OutputData)
-                    ownOutput.Data.SetValue(kvp.Key, kvp.Value);
-
-                var activityLogger = _loggerFactory.CreateLogger(activity!.ActivityType);
-                var context = new ActivityContext(
-                    instance.Id, instance.Workflow.Name, new ReadOnlyDictionary<string, object>(instance.Variables),
-                    _serviceProvider, activityLogger, instance.Workflow.GetTransitionConfig(done.TransitionId));
-
-                try
-                {
-                    await activity.Compensate(context, new TokenAdapter(ownOutput), error);
-                    anyCompensated = true;
-                    await AppendAsync(instance, new CompensatedEvent
-                    {
-                        WorkflowInstanceId = instance.Id,
-                        WorkflowName = instance.Workflow.Name ?? string.Empty,
-                        TransitionId = done.TransitionId,
-                        ActivityId = activity.Id,
-                        ActivityType = activity.ActivityType
-                    });
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Compensator failed for transition {TransitionId}: {Message}",
-                        done.TransitionId, ex.Message);
-
-                    await AppendAsync(instance, new CompensationFailedEvent
-                    {
-                        WorkflowInstanceId = instance.Id,
-                        WorkflowName = instance.Workflow.Name ?? string.Empty,
-                        TransitionId = done.TransitionId,
-                        ActivityId = activity.Id,
-                        ActivityType = activity.ActivityType,
-                        ErrorMessage = ex.Message,
-                        ErrorType = ex.GetType().Name
-                    });
-
-                    instance.Status = WorkflowInstanceStatus.CompensationFailed;
-                    instance.Error = ex;
-                    return false;
-                }
-            }
+            if (!await CompensateAboveFloorAsync(instance, error, floor, completedEvents, progress))
+                return false;   // a compensator threw; status already set to CompensationFailed
 
             if (anchor == null)
             {
                 // No (more) recovery scope — the failure terminates the workflow.
-                if (anyCompensated)
+                if (progress.AnyCompensated)
                 {
                     instance.Status = WorkflowInstanceStatus.Compensated;
                     _logger.LogInformation("Workflow {InstanceId} compensated (total abort)", instance.Id);
@@ -861,6 +971,99 @@ public class WorkflowEngine
             });
             _logger.LogInformation("Recovery point '{ScopeId}' exhausted its budget; escalating", anchor.ScopeId);
         }
+    }
+
+    /// <summary>Carries the "announced once" / "any ran" flags across staged compensation calls.</summary>
+    private sealed class CompensationProgress
+    {
+        public bool Announced;      // emitted CompensationStartedEvent yet?
+        public bool AnyCompensated; // did a real compensator actually run?
+    }
+
+    /// <summary>
+    /// Compensate every completed activity with sequence number above <paramref name="floor"/> that
+    /// defines a compensator, newest-first. Shared by failure recovery (per recovery-frame floor) and
+    /// control-plane cancellation (floor 0 — the whole case). Returns false and sets status
+    /// <see cref="WorkflowInstanceStatus.CompensationFailed"/> if a compensator throws; true otherwise.
+    /// <paramref name="progress"/> carries the "announced once" / "any ran" flags across calls so a
+    /// staged rollback announces compensation only once.
+    /// </summary>
+    private async Task<bool> CompensateAboveFloorAsync(
+        WorkflowInstance instance, WorkflowError error, long floor,
+        List<TransitionCompletedEvent> completedEvents, CompensationProgress progress)
+    {
+        var toCompensate = completedEvents
+            .Where(e => e.SequenceNumber > floor)
+            .OrderByDescending(e => e.SequenceNumber)
+            .Select(e => (Event: e, Activity: instance.Workflow.GetTransitionActivity(e.TransitionId)))
+            .Where(x => x.Activity != null && HasCompensator(x.Activity!))
+            .ToList();
+
+        foreach (var (done, activity) in toCompensate)
+        {
+            // Skip anything an inner rollback stage already undid — undo each effect once.
+            if (!instance.TryMarkCompensated(done.SequenceNumber)) continue;
+
+            if (!progress.Announced)
+            {
+                await AppendAsync(instance, new CompensationStartedEvent
+                {
+                    WorkflowInstanceId = instance.Id,
+                    WorkflowName = instance.Workflow.Name ?? string.Empty,
+                    FailedActivityId = error.FailedActivityId,
+                    FailedTransitionId = error.FailedTransitionId,
+                    ErrorMessage = error.Exception.Message,
+                    ErrorType = error.Exception.GetType().Name
+                });
+                progress.Announced = true;
+            }
+
+            // Reconstruct the exact token data this activity produced from its recorded output.
+            var ownOutput = new PetriNet.Token();
+            foreach (var kvp in done.OutputData)
+                ownOutput.Data.SetValue(kvp.Key, kvp.Value);
+
+            var activityLogger = _loggerFactory.CreateLogger(activity!.ActivityType);
+            var context = new ActivityContext(
+                instance.Id, instance.Workflow.Name, new ReadOnlyDictionary<string, object>(instance.Variables),
+                _serviceProvider, activityLogger, instance.Workflow.GetTransitionConfig(done.TransitionId));
+
+            try
+            {
+                await activity.Compensate(context, new TokenAdapter(ownOutput), error);
+                progress.AnyCompensated = true;
+                await AppendAsync(instance, new CompensatedEvent
+                {
+                    WorkflowInstanceId = instance.Id,
+                    WorkflowName = instance.Workflow.Name ?? string.Empty,
+                    TransitionId = done.TransitionId,
+                    ActivityId = activity.Id,
+                    ActivityType = activity.ActivityType
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Compensator failed for transition {TransitionId}: {Message}",
+                    done.TransitionId, ex.Message);
+
+                await AppendAsync(instance, new CompensationFailedEvent
+                {
+                    WorkflowInstanceId = instance.Id,
+                    WorkflowName = instance.Workflow.Name ?? string.Empty,
+                    TransitionId = done.TransitionId,
+                    ActivityId = activity.Id,
+                    ActivityType = activity.ActivityType,
+                    ErrorMessage = ex.Message,
+                    ErrorType = ex.GetType().Name
+                });
+
+                instance.Status = WorkflowInstanceStatus.CompensationFailed;
+                instance.Error = ex;
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>True if the activity's concrete type overrides the no-op Activity.Compensate.</summary>

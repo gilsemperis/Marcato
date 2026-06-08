@@ -33,6 +33,8 @@ namespace Marcato.WorkflowNet;
 [JsonDerivedType(typeof(WorkflowSuspendedEvent),       "workflow-suspended")]
 [JsonDerivedType(typeof(WorkflowResumedEvent),         "workflow-resumed")]
 [JsonDerivedType(typeof(WaitTimedOutEvent),            "wait-timed-out")]
+[JsonDerivedType(typeof(WorkflowCancellationRequestedEvent), "workflow-cancellation-requested")]
+[JsonDerivedType(typeof(WorkflowCancelledEvent),       "workflow-cancelled")]
 public abstract record WorkflowEvent
 {
     public required string WorkflowInstanceId { get; init; }
@@ -63,6 +65,32 @@ public record WorkflowFailedEvent : WorkflowEvent
 {
     public required string ErrorMessage { get; init; }
     public string? ErrorType { get; init; }
+}
+
+/// <summary>
+/// Published when the engine begins honouring a control-plane cancellation, before any compensation.
+/// Marks the deliberate stop in the audit trail (distinct from a failure).
+/// </summary>
+public record WorkflowCancellationRequestedEvent : WorkflowEvent
+{
+    /// <summary>Caller-supplied reason for the cancellation (may be empty).</summary>
+    public required string Reason { get; init; }
+
+    /// <summary>Whether completed activities will be compensated (false = hard kill).</summary>
+    public bool Compensate { get; init; }
+}
+
+/// <summary>
+/// Published when a cancelled instance reaches its terminal <c>Cancelled</c> state, after any
+/// compensation pass. The closing bookend of the cancellation sequence.
+/// </summary>
+public record WorkflowCancelledEvent : WorkflowEvent
+{
+    /// <summary>Caller-supplied reason for the cancellation (may be empty).</summary>
+    public required string Reason { get; init; }
+
+    /// <summary>True if at least one compensator ran during the cancellation.</summary>
+    public bool Compensated { get; init; }
 }
 
 /// <summary>
