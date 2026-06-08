@@ -142,6 +142,40 @@ public class CancelScopeTests
     }
 
     [Fact]
+    public async Task CancelScope_NestedInDecisionBranch_CancelsThatRegion()
+    {
+        // BranchBuilder.CancelScope: a cancel scope authored inside a Decision branch. The taken
+        // branch parks in its region; a cancel drains it and the decision's XOR-join continues.
+        var (engine, t) = NewEngine();
+        var net = new ActivityWorkflowBuilder("cancel-scope-nested")
+            .Decision("route", d => d
+                .Then(ctx => ctx.TryGetValue("vip", out var v) && v is true,
+                    then => then.CancelScope("region", "cancel-region", "corr",
+                        body: b => b.Activity(new MarkActivity("A", t))
+                                    .MessageActivity(new MarkActivity("W", t), "body-msg", "corr"),
+                        onCancel: c => c.Activity(new MarkActivity("onCancel", t))))
+                .Else(els => els.Activity(new MarkActivity("elseBranch", t))))
+            .Activity(new MarkActivity("after", t))
+            .Build();
+
+        var inst = engine.CreateInstance(net, "csn-1",
+            new Dictionary<string, object> { ["vip"] = true, ["corr"] = "X1" });
+
+        await engine.ExecuteToCompletion(inst);
+        inst.Status.Should().Be(WorkflowInstanceStatus.Waiting);   // parked in the Then-branch region
+        t.Ran("A").Should().BeTrue();
+        t.Ran("elseBranch").Should().BeFalse();
+
+        var resumed = await engine.Resume(net, "cancel-region", "X1");
+
+        resumed.Should().NotBeNull();
+        resumed!.Status.Should().Be(WorkflowInstanceStatus.Completed);
+        t.Ran("onCancel").Should().BeTrue();
+        t.Ran("after").Should().BeTrue();
+        t.Ran("W").Should().BeFalse();
+    }
+
+    [Fact]
     public void CancelScope_ProducesAStructurallyValidWorkflowNet()
     {
         var net = BuildNet(new Tracker());

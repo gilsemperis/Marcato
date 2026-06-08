@@ -1003,6 +1003,16 @@ public class BranchBuilder
         return WithBranchContext(() => _parent.RecoveryPoint(scopeId, configure, policy));
     }
 
+    /// <summary>Add a cancellation scope within this branch — see
+    /// <see cref="ActivityWorkflowBuilder.CancelScope"/>.</summary>
+    public BranchBuilder CancelScope(
+        string scopeId, string cancelMessageType, string correlationKey,
+        Action<BranchBuilder> body, Action<BranchBuilder> onCancel)
+    {
+        return WithBranchContext(() => _parent.CancelScope(
+            scopeId, cancelMessageType, correlationKey, body, onCancel));
+    }
+
     private BranchBuilder WithBranchContext(Action action)
     {
         var oldOutput = _parent.GetCurrentOutput();
