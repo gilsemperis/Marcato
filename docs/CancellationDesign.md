@@ -1,7 +1,8 @@
 # Cancellation, Suspension, and Abort — Design Note
 
-Status: **Phase 1 implemented** (control-plane Suspend + Cancel). Phases 2–3 (in-net cancel
-regions, interrupt-mid-step input restore) are specified here but not yet built.
+Status: **Phases 1–2 implemented** — control-plane Suspend + Cancel, and a first cut of `CancelScope`
+(modeled cancellation regions). Phase 3 (interrupt-mid-step input restore) and the active-compute /
+timeout-triggered region cases are specified here but not yet built.
 
 ## The problem this fixes
 
@@ -34,13 +35,39 @@ cancellation precisely — *Cancel Task* (WCP-19), *Cancel Case* (WCP-20), *Canc
 
 We split "cancellation" into **three distinct things**, each with a stated contract.
 
-### 1. `CancelRegion` / `CancelScope` — modeled in the net (Phase 2)
+### 1. `CancelScope` — modeled in the net (Phase 2 ✅, first cut)
 
 A first-class builder construct over the existing **reset arcs**: "when the trigger fires, drain
 every token in this region and route to the alternate path." Deterministic, sound-by-construction,
 visible in the definition. This is where *business* cancellation belongs (a customer cancels before
-fulfilment, a race resolves). `ReceiveOrTimeout` is already a special case of exactly this; the work
-is to surface a general `CancelScope(region, trigger, route:)` and validate it as a SESE region.
+fulfilment, a race resolves).
+
+```csharp
+.CancelScope("region", cancelMessageType: "cancel-region", correlationKey: "corr",
+    body:     b => b.Activity(new ReserveSeat()).MessageActivity(new AwaitPayment(), "paid", "corr"),
+    onCancel: c => c.Activity(new ReleaseSeat()))
+.Activity(new Confirm())   // continuation past the XOR-join, reached either way
+```
+
+**Encoding.** An `enter` AND-split forks the incoming token into the body and a region-`active`
+control place. The body builds normally; the places it creates (captured by diffing the net's place
+set around the body) are the region interior. A `cancel` `MessageTransition`, gated by the `active`
+token, carries a **reset arc to every interior place** — on delivery it consumes `active`, drains all
+in-flight region tokens, and routes to `onCancel`. A clean `exit` AND-join consumes `active`, so once
+the region finishes the cancel can no longer fire. The normal and cancelled paths XOR-join into one
+continuation. The builder captures the interior generically, so a region containing forks/decisions
+drains correctly too.
+
+**The trigger-delivery constraint (the load-bearing finding).** The engine only delivers external
+events (messages, deadlines) to an instance while it is **parked** — an actively-stepping instance
+progresses only through its own transitions. So `CancelScope`'s cancel takes effect while the region
+is parked (its body is waiting on a message/timer, or otherwise has no eligible transition), via the
+ordinary `engine.Resume` path — which is the common shape for a long-running, cancellable region.
+Cancelling a region that is *purely computing and never parks* is the job of the whole-instance
+control-plane Cancel (§3), or a future engine change that checks region-cancel triggers at step
+boundaries (the same hook the control plane already uses). A **timeout-triggered** region
+(`TimedTransition` instead of a message) is the natural next increment and has the same parked-only
+delivery characteristic today.
 
 ### 2. Suspend — control-plane, resumable (Phase 1 ✅)
 
@@ -133,7 +160,8 @@ the cause.
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Control-plane Suspend + Cancel; statuses/events; compensation reuse; token demoted | **done** |
-| 2 | `CancelScope` builder construct over reset arcs (modeled cancellation regions) | planned |
+| 2 | `CancelScope` builder over reset arcs — message-triggered region, cancelled while parked | **done** (first cut) |
+| 2b | Timeout-triggered region; region-cancel trigger checked at step boundaries (active-compute regions) | planned |
 | 3 | Interrupt-mid-step with reserved-input restore (no orphan/crash-point artifacts) | planned |
 
 ## Open questions

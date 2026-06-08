@@ -455,6 +455,98 @@ public class ActivityWorkflowBuilder
     }
 
     /// <summary>
+    /// Wrap a single-entry / single-exit region in a <b>cancellation scope</b> (van der Aalst's
+    /// Cancel Region, WCP-25 — see docs/CancellationDesign.md). While the region is active, a
+    /// correlated cancel message can <b>drain every in-flight token in the region</b> (via reset arcs)
+    /// and route forward to the <paramref name="onCancel"/> branch; the two paths XOR-join into a
+    /// single continuation. If the region completes normally, the cancel can no longer fire and flow
+    /// continues past the body.
+    ///
+    /// This is modeled cancellation — deterministic and part of the net — as opposed to the
+    /// control-plane <see cref="WorkflowEngine.CancelAsync"/> (which terminates the whole instance).
+    /// The cancel message is delivered like any other, via <see cref="WorkflowEngine.Resume"/>, so it
+    /// takes effect while the region is <em>parked</em> (its body is waiting on a message/timer or
+    /// otherwise has no eligible transition). Cancelling a purely-computing region that never parks is
+    /// the job of the whole-instance control-plane Cancel, not this construct.
+    /// </summary>
+    /// <param name="scopeId">Identifier seeding the synthetic transition ids.</param>
+    /// <param name="cancelMessageType">Message type that triggers cancellation of the region.</param>
+    /// <param name="correlationKey">Token-data field holding this instance's correlation value.</param>
+    /// <param name="body">Builds the cancellable region over a single-token entry.</param>
+    /// <param name="onCancel">Builds the branch taken when the region is cancelled.</param>
+    public ActivityWorkflowBuilder CancelScope(
+        string scopeId,
+        string cancelMessageType,
+        string correlationKey,
+        Action<BranchBuilder> body,
+        Action<BranchBuilder> onCancel)
+    {
+        if (_currentOutput == null)
+            throw new InvalidOperationException("Must call Start() first");
+
+        var enterId  = StableOr($"{scopeId}_cs_enter");
+        var exitId   = StableOr($"{scopeId}_cs_exit");
+        var cancelId = StableOr($"{scopeId}_cs_cancel");
+
+        // Enter: AND-split the incoming token into the body-entry place and a region-"active" control
+        // place. The control token's presence means "the region is live"; it gates the cancel and is
+        // consumed on a clean exit, so cancellation is impossible once the region has finished.
+        var enter = _net.AddTransition<AutomaticTransition>(enterId);
+        _net.RegisterTransitionActivity(enterId, new PassthroughActivity(enterId));
+        _net.AddArc<NormalArc>(_currentOutput, enter);
+
+        var bodyStart = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        var active    = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        _net.AddArc<NormalArc>(enter, bodyStart);
+        _net.AddArc<NormalArc>(enter, active);
+
+        // Build the region body; the places it creates (plus the entry place) are the interior the
+        // cancel transition drains. Diff the net's place set around the body build to capture them.
+        var before = new HashSet<Place>(_net.Places);
+        var bodyScope = new BranchBuilder(this, bodyStart);
+        body(bodyScope);
+        var bodyEnd = bodyScope.GetOutput();
+
+        var interior = _net.Places.Where(p => !before.Contains(p)).ToList();
+        interior.Add(bodyStart);   // created before the snapshot, but it is interior to the region
+
+        // Exit: AND-join the body output with the control token, consuming "active" so the cancel can
+        // no longer fire. The control arc is added first so the body's (fresher) token data wins the
+        // merge over the control token's entry-time copy.
+        var exit = _net.AddTransition<AutomaticTransition>(exitId);
+        _net.RegisterTransitionActivity(exitId, new PassthroughActivity(exitId));
+        _net.AddArc<NormalArc>(active, exit);
+        _net.AddArc<NormalArc>(bodyEnd, exit);
+        var normalContinuation = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        _net.AddArc<NormalArc>(exit, normalContinuation);
+
+        // Cancel: a MessageTransition gated by the control token (so it can only fire while the region
+        // is active), with a reset arc draining every interior place. On delivery it consumes the
+        // control token, clears all in-flight region tokens, and routes to the onCancel branch.
+        var cancel = _net.AddTransition<MessageTransition>(cancelId);
+        cancel.MessageType = cancelMessageType;
+        cancel.CorrelationKey = correlationKey;
+        _net.RegisterTransitionActivity(cancelId, new PassthroughActivity(cancelId));
+        _net.AddArc<NormalArc>(active, cancel);
+        foreach (var p in interior)
+            _net.AddArc<ResetArc>(p, cancel);
+        var cancelStart = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        _net.AddArc<NormalArc>(cancel, cancelStart);
+
+        var cancelBranch = new BranchBuilder(this, cancelStart);
+        onCancel(cancelBranch);
+        var cancelEnd = cancelBranch.GetOutput();
+
+        // XOR-join the normal and cancelled paths into one continuation.
+        var joinPlace = _net.AddPlace<NormalPlace>(GeneratePlaceId());
+        MergeIntoJoin(normalContinuation, joinPlace, $"{scopeId}_cs_merge_ok");
+        MergeIntoJoin(cancelEnd, joinPlace, $"{scopeId}_cs_merge_cancel");
+
+        _currentOutput = joinPlace;
+        return this;
+    }
+
+    /// <summary>
     /// End the workflow with a sink place
     /// Optional: sink place is created automatically by Build() if needed
     /// </summary>
