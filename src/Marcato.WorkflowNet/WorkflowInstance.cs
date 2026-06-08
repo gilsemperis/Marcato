@@ -100,6 +100,31 @@ public class WorkflowInstance
         lock (_pendingMessages) return _pendingMessages.ContainsKey(transitionId);
     }
 
+    // ─── Control-plane signal (engine-side; never snapshotted) ───────────────
+    // An operator/host (or an activity) raises Suspend or Cancel; ExecuteToCompletion honours it at
+    // the next step boundary (drain). The field is volatile so a request raised on another task is
+    // observed by the stepping loop; RequestCancel writes its parameters before the volatile signal,
+    // so a reader that sees Cancel also sees the reason/compensate flag (release semantics).
+
+    private volatile ControlSignal _controlSignal = ControlSignal.None;
+    private string _cancelReason = string.Empty;
+    private bool _cancelCompensate = true;
+
+    internal ControlSignal ControlSignal => _controlSignal;
+    internal string CancelReason => _cancelReason;
+    internal bool CancelCompensate => _cancelCompensate;
+
+    internal void RequestSuspend() => _controlSignal = ControlSignal.Suspend;
+
+    internal void RequestCancel(string reason, bool compensate)
+    {
+        _cancelReason = reason ?? string.Empty;
+        _cancelCompensate = compensate;
+        _controlSignal = ControlSignal.Cancel;   // publish last
+    }
+
+    internal void ClearControlSignal() => _controlSignal = ControlSignal.None;
+
     // ─── Recovery state (engine-side; never snapshotted) ─────────────────────
     // A recovery point pushes a frame on entry and pops it on clean exit, so the stack
     // brackets the active scopes. The innermost frame is the rollback anchor. This state
@@ -206,5 +231,26 @@ public enum WorkflowInstanceStatus
     /// Instance failed and a compensator itself threw during rollback. The instance
     /// is left partially compensated and needs manual intervention.
     /// </summary>
-    CompensationFailed
+    CompensationFailed,
+
+    /// <summary>
+    /// Instance was suspended by the control plane (operator/host pause). It quiesced to a step
+    /// boundary and was snapshotted; this is a consistent, resumable checkpoint — not a failure.
+    /// Resume with RestartFromSnapshot + ExecuteToCompletion.
+    /// </summary>
+    Suspended,
+
+    /// <summary>
+    /// Transient: a cancellation was honoured and the engine is running compensation. The instance
+    /// settles to <see cref="Cancelled"/> (or <see cref="CompensationFailed"/> if a compensator threw).
+    /// </summary>
+    Cancelling
+}
+
+/// <summary>A control-plane request raised against a running instance, honoured at the next step boundary.</summary>
+internal enum ControlSignal
+{
+    None,
+    Suspend,
+    Cancel
 }
