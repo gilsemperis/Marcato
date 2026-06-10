@@ -924,7 +924,7 @@ public class BranchBuilder
 
     /// <summary>
     /// Add a message-or-timeout race to this branch (see
-    /// <see cref="ActivityWorkflowBuilder.ReceiveOrTimeout"/>).
+    /// <see cref="ActivityWorkflowBuilder.ReceiveOrTimeout(string,string,Action{BranchBuilder},TimeSpan,Action{BranchBuilder})"/>).
     /// </summary>
     public BranchBuilder ReceiveOrTimeout(
         string messageType, string correlationKey,
