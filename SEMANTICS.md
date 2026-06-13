@@ -239,28 +239,41 @@ This maps to colored token data while providing additional runtime context beyon
 - Not enforced at construction time, but implicit in well-formed workflow definitions
 - Builder pattern guides users toward complete workflow structures
 
-### Soundness Verification (Future Work)
+### Soundness Verification
 
-The engine currently executes workflows correctly per basic Petri net semantics. Marcato can be extended with a soundness verification engine:
+`SoundnessVerifier` (in `Marcato.WorkflowNet`) checks Definition 7 behaviourally by enumerating
+the reachability graph of the control-flow net via single-transition (interleaving) firing over
+token-count markings. Call it through `WorkflowNet.VerifySoundness()`; it returns a
+`SoundnessReport` with a `Sound` / `Unsound` / `Inconclusive` verdict plus diagnostics.
 
 #### Definition 7 Requirements
 
-- **(i) Liveness:** Not yet verified - requires reachability analysis
-- **(ii) Proper Completion:** Currently ensured by sink place isolation (no outgoing arcs)
-- **(iii) No Dead Transitions:** Not yet verified - requires reachability analysis
+- **(i) Proper option to complete:** verified — every reachable marking must be able to reach the
+  proper end marking `[sink]` (computed by reverse reachability from `[sink]`); markings that
+  cannot are reported as deadlocks (dead ends) or livelocks.
+- **(ii) Proper completion:** verified — any reachable marking with a token in the sink must be
+  exactly `[sink]`, else it is reported as an orphaned-token (improper completion) violation.
+- **(iii) No dead transitions:** verified — transitions never enabled in any reachable marking
+  are reported in `SoundnessReport.DeadTransitions`.
 
-Future implementation:
-```csharp
-public class SoundnessVerifier
-{
-    public SoundnessReport Verify(WorkflowNet workflow)
-    {
-        // Reachability analysis from source to sink
-        // Verify every transition is reachable in some path
-        // Verify no orphaned tokens at completion
-    }
-}
-```
+#### Method and limits
+
+- **Data abstraction.** Guards cannot be evaluated statically, so each guarded XOR-split is
+  treated as a *free choice* and all branch resolutions are explored. A `Sound` verdict is
+  therefore trustworthy; an `Unsound` verdict (or a dead-transition report) may be a false alarm
+  if the offending marking is only reachable via a data-infeasible branch combination.
+- **XOR-vs-AND bridge.** In the raw net a `Decision` (XOR) and a `Fork` (AND) are both one
+  transition with several output arcs; the verifier distinguishes them by `Arc.Guard` — guarded
+  outputs are exclusive alternatives, unguarded outputs are produced together — because the core
+  `Transition.Fire` always produces on every output (the XOR routing lives in the engine).
+- **Boundedness.** The reachability graph is finite only for bounded nets; exploration is capped
+  (`maxStates`) and returns `Inconclusive` if the cap is hit (e.g. an unbounded loop).
+- **Reset / inhibitor arcs** (used by `CancelScope` and forward cancellation) make boundedness
+  undecidable in general; when present `SoundnessReport.ResetOrInhibitorPresent` is set and the
+  verdict is best-effort within the explored bound.
+
+Block-structured workflows from `ActivityWorkflowBuilder` stay 1-bounded, so their state space is
+small and the analysis is fast and decisive.
 
 ## Conformance Testing
 
@@ -296,6 +309,8 @@ All 94 unit tests across the codebase confirm correct WF-net execution semantics
 - ✅ WF-net structure (source/sink places)
 - ✅ Activity context injection (IActivityContext)
 - ✅ Execution logging (audit trail)
-- ⏳ Soundness verification (reachability analysis)
-- ⏳ Dead code detection
+- ✅ Soundness verification (reachability analysis) — `SoundnessVerifier` / `WorkflowNet.VerifySoundness()`
+- ✅ Dead transition detection — reported in `SoundnessReport.DeadTransitions`
+- ⏳ Coverability (ω-marking) analysis for unbounded nets — currently capped → `Inconclusive`
+- ⏳ Compositional (structural) soundness for block-structured nets — linear-time fast path
 - ⏳ Formal proof assistant integration
