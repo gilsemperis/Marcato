@@ -160,6 +160,15 @@ public class WorkflowNet : Marcato.PetriNet.PetriNet
         };
     }
 
+    /// <summary>
+    /// Verify behavioural WF-net soundness (van der Aalst Definition 7): proper option to
+    /// complete, proper completion, and no dead transitions. This is the behavioural complement
+    /// to <see cref="ValidateWorkflowNet"/>'s structural check. See <see cref="SoundnessVerifier"/>
+    /// for the method, the data-abstraction semantics of a verdict, and its limits.
+    /// </summary>
+    public SoundnessReport VerifySoundness(int maxStates = SoundnessVerifier.DefaultMaxStates)
+        => new SoundnessVerifier().Verify(this, maxStates);
+
     private IReadOnlyCollection<Node> GetAllNodes()
     {
         return Places.Cast<Node>().Concat(Transitions).ToList();
